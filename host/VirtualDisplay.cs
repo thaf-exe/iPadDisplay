@@ -64,6 +64,9 @@ sealed class VirtualDisplay : IDisposable
             }
     }
 
+    /// False once the driver has unplugged the monitor, which it does if the PC sleeps and the pings stop.
+    public bool Attached => Monitors().Contains(Name);
+
     string WaitForMonitor(HashSet<string> before)
     {
         var clock = Stopwatch.StartNew();

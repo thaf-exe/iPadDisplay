@@ -33,13 +33,13 @@ sealed class Service(Settings settings)
         {
             Link? link = null;
             try { link = Connect(settings.Wifi); }
-            catch (Exception e) when (e is IOException or SocketException or AggregateException) { Report(e.Message); }
+            catch (Exception e) { Report(e.Message); }
 
             if (link != null)
             {
                 try
                 {
-                    if (_display != null && (_display.Width != settings.Width || _display.Height != settings.Height || _gpu != settings.Gpu)) DropDisplay();
+                    if (_display != null && (!_display.Attached || _display.Width != settings.Width || _display.Height != settings.Height || _gpu != settings.Gpu)) DropDisplay();
                     _display ??= new VirtualDisplay(settings.Width, settings.Height, _gpu = settings.Gpu);
                     using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps, settings.IpadDecoder);
                     lastError = null;
@@ -47,7 +47,8 @@ sealed class Service(Settings settings)
                     s.Run(() => !link.IsUsb && UsbReady());
                 }
                 catch (ObjectDisposedException) { } // closed on purpose while a send was in progress
-                catch (Exception e) when (e is IOException or SocketException or SharpGenException) { Report(e.Message); }
+                // Nothing that goes wrong with one connection may end the program; the loop tries again.
+                catch (Exception e) { Report(e is IOException or SocketException or SharpGenException ? e.Message : e.ToString()); }
                 finally { _session = null; link.Dispose(); }
                 lostAt = Environment.TickCount64;
                 Status?.Invoke("Waiting for iPad");

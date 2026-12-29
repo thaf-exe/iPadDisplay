@@ -49,7 +49,8 @@
     };
     OSStatus r = VTDecompressionSessionCreate(NULL, _format, NULL, (__bridge CFDictionaryRef)pixels, NULL, &_session);
     if (r != noErr) { NSLog(@"Decoder did not start: %d", (int)r); _session = NULL; return NO; }
-    VTSessionSetProperty(_session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+    uint8_t mode = self.mode;
+    if (mode != 2) VTSessionSetProperty(_session, kVTDecompressionPropertyKey_RealTime, mode == 1 ? kCFBooleanFalse : kCFBooleanTrue);
     return YES;
 }
 
@@ -66,8 +67,10 @@
         if (r == noErr) r = CMSampleBufferCreateReady(NULL, block, _format, 1, 0, NULL, 1, &length, &sample);
         if (r == noErr) {
             __weak Decoder *weak = self;
+            VTDecodeFrameFlags how = self.mode == 4 ? 0 : kVTDecodeFrame_EnableAsynchronousDecompression;
+            if (self.mode == 3) how |= kVTDecodeFrame_1xRealTimePlayback;
             // No temporal reordering is requested, so frames come out as soon as they are done.
-            r = VTDecompressionSessionDecodeFrameWithOutputHandler(_session, sample, kVTDecodeFrame_EnableAsynchronousDecompression, NULL,
+            r = VTDecompressionSessionDecodeFrameWithOutputHandler(_session, sample, how, NULL,
                 ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime pts, CMTime duration) {
                     Decoder *me = weak;
                     if (status == noErr && image) [me show:image];

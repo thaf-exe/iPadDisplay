@@ -12,6 +12,8 @@ sealed class Settings
     public int Height { get; set; } = 1536;
     /// Auto, NVIDIA or Intel
     public string Gpu { get; set; } = "Auto";
+    /// How the iPad drives its decoder; see PROTOCOL.md.
+    public byte IpadDecoder { get; set; }
     public int UsbMbps { get; set; } = 60;
     public int WifiMbps { get; set; } = 25;
     public bool Wifi { get; set; } = true;

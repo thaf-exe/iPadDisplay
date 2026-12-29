@@ -4,7 +4,7 @@
 
 typedef NS_ENUM(uint8_t, Msg) {
     MsgHello = 0x01, MsgPair = 0x02, MsgAuth = 0x03, MsgAuthOk = 0x04,
-    MsgCodec = 0x10, MsgVideo = 0x11, MsgCursorPos = 0x12, MsgCursorShape = 0x13, MsgPing = 0x14,
+    MsgCodec = 0x10, MsgVideo = 0x11, MsgCursorPos = 0x12, MsgCursorShape = 0x13, MsgPing = 0x14, MsgConfig = 0x15,
     MsgAck = 0x80, MsgTouch = 0x81, MsgKeyframeRequest = 0x82, MsgPong = 0x83,
 };
 

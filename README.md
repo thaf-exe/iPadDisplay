@@ -13,9 +13,9 @@ over USB or Wi-Fi.
 Needs the .NET 10 SDK, the [Parsec Virtual Display Driver](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe)
 (the Parsec app is not required) and Apple Mobile Device Support for USB.
 
-    dotnet build host -c Release
+    dotnet build host -c Release -o dist
 
-Run `host\bin\Release\net10.0-windows\iPadDisplay.exe`. In its tray menu choose
+Run `dist\iPadDisplay.exe` (quit it before rebuilding). In its tray menu choose
 **Enable native iPad resolution (admin)** once. This adds 2048x1536 and 1024x768 to the driver's
 list in `HKLM\SOFTWARE\Parsec\vdd`. Without it the display runs at 1920x1080.
 
@@ -47,6 +47,7 @@ about 16 ms at 2048x1536, the iPad cannot keep up at that size, so choose a smal
 
 ## Testing without an iPad
 
+    dotnet build host -c Release -o dist
     dotnet build tests/TestWindow -c Release
     bash tests/loopback.sh <scratch folder> usb 10
     bash tests/loopback.sh <scratch folder> wifi 10    # after one usb run, which pairs

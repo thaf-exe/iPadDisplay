@@ -15,7 +15,7 @@ static class Program
         if (args.Contains("--setup")) return Setup();
         if (args.Contains("--console")) { AttachConsole(-1); Log.Console = true; }
 
-        using var single = new Mutex(true, "iPadDisplay.single", out bool first);
+        using var single = new Mutex(true, "iPadDisplay.single" + Environment.GetEnvironmentVariable("IPADDISPLAY_HOME")?.GetHashCode(StringComparison.Ordinal), out bool first);
         if (!first) return 1;
         var settings = Settings.Load();
         MediaFactory.MFStartup().CheckError();
@@ -23,7 +23,6 @@ static class Program
         // Opt out of both, or short waits stretch from 2 ms to 15.
         int[] full = [1, 1 | 4, 0]; // version, which settings to control, all off
         if (!SetProcessInformation(-1, 4 /* power throttling */, full, 12)) Log.Info("Could not opt out of power throttling.");
-        timeBeginPeriod(1);
         var service = new Service(settings);
 
         int seconds = Array.IndexOf(args, "--seconds") is >= 0 and var i ? int.Parse(args[i + 1]) : 0;
@@ -126,5 +125,4 @@ static class Program
 
     [DllImport("kernel32")] static extern bool AttachConsole(int pid);
     [DllImport("kernel32")] static extern bool SetProcessInformation(nint process, int kind, int[] info, int size);
-    [DllImport("winmm")] static extern int timeBeginPeriod(int ms);
 }

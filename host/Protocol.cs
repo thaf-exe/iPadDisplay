@@ -15,7 +15,7 @@ enum Msg : byte
     // iPad -> host handshake
     AuthOk = 0x04,
     // host -> iPad
-    Codec = 0x10, Video = 0x11, CursorPos = 0x12, CursorShape = 0x13, Ping = 0x14,
+    Codec = 0x10, Video = 0x11, CursorPos = 0x12, CursorShape = 0x13, Ping = 0x14, Config = 0x15,
     // iPad -> host
     Ack = 0x80, Touch = 0x81, KeyframeRequest = 0x82, Pong = 0x83,
 }

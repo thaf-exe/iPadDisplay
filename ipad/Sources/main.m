@@ -137,7 +137,9 @@ static const int kMaxTouches = 10;
         [_decoder decode:frame key:p[4] & 1 buffer:buffer offset:offset + 5 length:n - 5];
         return; // the decoder owns the buffer now
     }
-    if (type == MsgCodec && n >= 8) {
+    if (type == MsgConfig && n >= 1) {
+        _decoder.mode = p[0];
+    } else if (type == MsgCodec && n >= 8) {
         uint16_t v[4];
         memcpy(v, p, 8);
         if (n >= (size_t)8 + v[2] + v[3]) {

@@ -19,6 +19,7 @@ sealed unsafe class Encoder : IDisposable
     static readonly Guid GopSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
     static readonly Guid BFrames = new("8d390aac-dc5c-4200-b57f-814d04babab2");
     static readonly Guid ForceKeyFrame = new("398c1b98-8353-475a-9ef2-8f265d260345");
+    static readonly Guid MinQp = new("0ee22c6a-a37c-4568-b5f1-9d4c2b3ab886");
     static readonly Guid CodecApiId = new("901db4c7-31ce-41a2-85dc-8fa0bf41b8da");
 
     readonly IMFTransform _mft;
@@ -55,9 +56,12 @@ sealed unsafe class Encoder : IDisposable
         Set(RateControl, 0);                 // constant bit rate: bounds how long any one frame takes to send
         Set(MeanBitRate, bps);
         Set(MaxBitRate, bps);
-        Set(BufferSize, bps / 10);           // a full-screen change may briefly spend 100 ms worth of bits
+        Set(BufferSize, bps / 30);           // about two frames of slack; larger frames are felt as a hitch
         Set(LowLatency, true);
         Set(GopSize, 1u << 24);              // key frames only on request; TCP never loses one
+        // Without a floor the encoder polishes still pictures with 1 MB frames that look no better
+        // and hold up whatever comes next.
+        Set(MinQp, 20);
         if (!Name.Contains("NVIDIA")) Set(BFrames, 0); // NVIDIA has none in low-latency mode and rejects the setting
 
         using (var o = MediaFactory.MFCreateMediaType())
@@ -140,8 +144,8 @@ sealed unsafe class Encoder : IDisposable
         catch (ObjectDisposedException) { }
     }
 
-    /// Encodes one NV12 texture and returns length-prefixed NAL units, valid until the next call.
-    public ReadOnlySpan<byte> Encode(ID3D11Texture2D nv12, bool key, out bool isKey)
+    /// Hands one NV12 texture to the encoder without waiting for the result.
+    public void Submit(ID3D11Texture2D nv12, bool key)
     {
         if (!_needInput.Wait(1000)) throw new IOException("Encoder stopped accepting frames.");
         if (key) Set(ForceKeyFrame, 1);
@@ -154,6 +158,11 @@ sealed unsafe class Encoder : IDisposable
             sample.SampleDuration = 166_667;
             _mft.ProcessInput(0, sample, 0);
         }
+    }
+
+    /// Waits for the oldest submitted frame. Returns length-prefixed NAL units, valid until the next call.
+    public ReadOnlySpan<byte> Take(out bool isKey)
+    {
         using var result = Output();
         using var contiguous = result.ConvertToContiguousBuffer();
         contiguous.Lock(out nint p, out _, out int length);

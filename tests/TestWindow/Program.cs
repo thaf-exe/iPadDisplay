@@ -1,7 +1,7 @@
 // Fills one display with small text and a moving bar, and logs the touches it receives.
-// TestWindow.exe <\\.\DISPLAYn> <log file> <seconds> [still]
+// TestWindow.exe <\\.\DISPLAYn> <log file> <seconds> [still | frames per second]
 using System.Diagnostics;
-var form = new Probe(args[0], args[1], int.Parse(args[2]), args.Length > 3);
+var form = new Probe(args[0], args[1], int.Parse(args[2]), args.Contains("still"), args.Length > 3 && double.TryParse(args[3], out var fps) ? fps : 60);
 // Near-invisible catchers on the other screens: a misplaced test tap must never reach a real window.
 foreach (var other in Screen.AllScreens.Where(s => s.DeviceName != args[0])) new Probe(other, form).Show();
 Application.Run(form);
@@ -9,7 +9,7 @@ Application.Run(form);
 class Probe : Form
 {
     readonly StreamWriter _log; readonly bool _still; readonly Stopwatch _t = Stopwatch.StartNew();
-    public Probe(string display, string log, int seconds, bool still)
+    public Probe(string display, string log, int seconds, bool still, double fps = 60)
     {
         _still = still;
         _log = new StreamWriter(log) { AutoFlush = true };
@@ -26,7 +26,7 @@ class Probe : Form
             timeBeginPeriod(1);
             for (long n = 1; !IsDisposed; n++)
             {
-                while (_t.Elapsed.TotalMilliseconds < n * 16.667) Thread.Sleep(1);
+                while (_t.Elapsed.TotalMilliseconds < n * 1000 / fps) Thread.Sleep(1);
                 try { BeginInvoke(() => { Invalidate(new Rectangle(0, 0, Width, 200)); Update(); }); } catch (InvalidOperationException) { return; }
             }
         }) { IsBackground = true }.Start();

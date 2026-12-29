@@ -41,7 +41,7 @@ sealed class Service(Settings settings)
                 {
                     if (_display != null && (_display.Width != settings.Width || _display.Height != settings.Height || _gpu != settings.Gpu)) DropDisplay();
                     _display ??= new VirtualDisplay(settings.Width, settings.Height, _gpu = settings.Gpu);
-                    using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps);
+                    using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps, settings.IpadDecoder);
                     lastError = null;
                     Status?.Invoke(link.IsUsb ? "Connected by USB" : "Connected by Wi-Fi");
                     s.Run(() => !link.IsUsb && UsbReady());
@@ -91,6 +91,7 @@ sealed class Service(Settings settings)
 
     static bool UsbReady()
     {
+        if (Environment.GetEnvironmentVariable("IPADDISPLAY_CONNECT") != null) return false; // tests choose their own link
         // The probe is a bare connection the app sees open and close; it does not disturb the stream.
         try { using var s = UsbMux.TryConnect(Link.Port); return s != null; }
         catch (Exception e) when (e is IOException or SocketException) { return false; }
@@ -98,10 +99,11 @@ sealed class Service(Settings settings)
 }
 
 /// One live connection: capture and encode on one thread, listen on another.
-sealed class Session(Link link, string display, int mbps) : IDisposable
+sealed class Session(Link link, string display, int mbps, byte decoder) : IDisposable
 {
     const int MaxInFlight = 2; // one on the wire, one decoding; anything more is just added delay
     const double FrameMs = 1000.0 / 60;
+    const int SharpEnough = 16 * 1024;
     static readonly int[] RefineAfterMs = [50, 120, 250, 500];
 
     readonly AutoResetEvent _acked = new(false);
@@ -109,6 +111,8 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
     volatile bool _closed, _wantKey;
     volatile TouchInjector? _touch;
     int _inFlight;
+    volatile int _lastSize;
+    int _biggest;
     uint _frame;
     readonly byte[] _head = new byte[12];
 
@@ -120,6 +124,8 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
     public void Run(Func<bool> betterLinkAvailable)
     {
         Log.Info($"iPad {link.PanelWidth}x{link.PanelHeight} connected over {(link.IsUsb ? "USB" : "Wi-Fi (encrypted)")}, {mbps} Mbit/s");
+        link.Send(Msg.Config, [decoder]);
+        _ = timeBeginPeriod(1); // precise timers cost power, so only while connected
         var reader = new Thread(Listen) { IsBackground = true, Name = "listen", Priority = ThreadPriority.AboveNormal };
         reader.Start();
         var housekeeping = new Thread(() => Housekeep(betterLinkAvailable)) { IsBackground = true, Name = "housekeeping" };
@@ -142,6 +148,7 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
         finally
         {
             Thread.CurrentThread.Priority = ThreadPriority.Normal;
+            _ = timeEndPeriod(1);
             Close();
             reader.Join(3000);
             housekeeping.Join(3000);
@@ -155,23 +162,28 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
         using var touch = new TouchInjector(capture.Bounds);
         Log.Info($"Streaming {capture.Width}x{capture.Height} from {capture.AdapterName} with {encoder.Name}");
         _touch = touch;
-        byte[]? sentSps = null, sentPps = null;
         bool dirty = false, haveImage = false;
         _wantKey = true;
         int refine = RefineAfterMs.Length;
         long lastChange = 0;
+        // Encoding is awaited on its own thread so the pointer, and the next frame, never wait for it.
+        using var sender = new Sender(this, link, encoder, capture.Width, capture.Height);
         var clock = Stopwatch.StartNew();
         double due = 0; // when the next frame may go, on `clock`
         try
         {
             while (!_closed)
             {
+                sender.ThrowIfFailed();
                 bool full = Volatile.Read(ref _inFlight) >= MaxInFlight;
                 // The iPad shows 60 frames a second; Windows can compose faster. A first change after
                 // a pause still goes out at once.
                 double early = due - clock.Elapsed.TotalMilliseconds;
                 int wait;
-                if (dirty && full) { _acked.WaitOne(4); wait = 0; }        // pick up newer pixels before encoding
+                // Waiting for a screen change holds a lock the encoder needs, so while a frame is being
+                // encoded only peek. The pointer still gets through every couple of milliseconds.
+                if (sender.Busy) { sender.Done.WaitOne(2); wait = 0; }
+                else if (dirty && full) { _acked.WaitOne(4); wait = 0; }        // pick up newer pixels before encoding
                 else if (dirty && early > 0) wait = (int)Math.Ceiling(early);
                 else if (dirty || (_wantKey && haveImage)) wait = 0;
                 else if (refine < RefineAfterMs.Length)
@@ -186,6 +198,8 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
                 }
                 SendCursor(capture.Cursor);
 
+                // A small last frame means the picture is already sharp: more would only cost the iPad work.
+                if (!dirty && !sender.Busy && _lastSize < SharpEnough) refine = RefineAfterMs.Length;
                 // After motion stops, spend a few more frames sharpening the still picture.
                 bool sharpen = !dirty && refine < RefineAfterMs.Length && Environment.TickCount64 >= lastChange + RefineAfterMs[refine];
                 if (!haveImage || !(dirty || sharpen || _wantKey) || Volatile.Read(ref _inFlight) >= MaxInFlight
@@ -195,34 +209,87 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
                 if (sharpen) refine++;
                 dirty = false;
 
-                long t0 = Stopwatch.GetTimestamp();
                 bool key = _wantKey;
                 _wantKey = false;
-                var data = encoder.Encode(capture.Convert(), key, out bool isKey);
-                double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
-                if (data.Length == 0) continue;
-
-                if (!ReferenceEquals(sentSps, encoder.Sps) || !ReferenceEquals(sentPps, encoder.Pps))
-                {
-                    (sentSps, sentPps) = (encoder.Sps, encoder.Pps);
-                    link.Send(Msg.Codec, [
-                        .. BitConverter.GetBytes((ushort)capture.Width), .. BitConverter.GetBytes((ushort)capture.Height),
-                        .. BitConverter.GetBytes((ushort)sentSps.Length), .. BitConverter.GetBytes((ushort)sentPps.Length),
-                        .. sentSps, .. sentPps]);
-                }
-                uint id = ++_frame;
-                BinaryPrimitives.WriteUInt32LittleEndian(_head, id);
-                _head[4] = (byte)(isKey ? 1 : 0);
-                lock (_sentAt)
-                {
-                    _sentAt[id] = Stopwatch.GetTimestamp();
-                    _nFrames++; _bytes += data.Length; _encodeMs += ms;
-                }
                 Interlocked.Increment(ref _inFlight);
-                link.Send(Msg.Video, _head.AsSpan(0, 5), data);
+                sender.Submitted(Stopwatch.GetTimestamp());
+                encoder.Submit(capture.Convert(), key);
+                sender.Go();
             }
         }
         finally { _touch = null; }
+    }
+
+    sealed class Sender : IDisposable
+    {
+        readonly Session _s; readonly Link _link; readonly Encoder _encoder; readonly int _w, _h;
+        readonly System.Collections.Concurrent.ConcurrentQueue<long> _started = new();
+        readonly SemaphoreSlim _go = new(0);
+        readonly Thread _thread;
+        readonly byte[] _head = new byte[5];
+        volatile bool _stop;
+        volatile Exception? _error;
+
+        public Sender(Session s, Link link, Encoder encoder, int w, int h)
+        {
+            (_s, _link, _encoder, _w, _h) = (s, link, encoder, w, h);
+            _thread = new Thread(Run) { IsBackground = true, Name = "sender", Priority = ThreadPriority.AboveNormal };
+            _thread.Start();
+        }
+
+        public readonly AutoResetEvent Done = new(false);
+        public bool Busy => !_started.IsEmpty;
+        public void Submitted(long at) => _started.Enqueue(at);
+        public void Go() => _go.Release();
+        public void ThrowIfFailed() { if (_error is { } e) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(e); }
+
+        void Run()
+        {
+            byte[]? sps = null, pps = null;
+            try
+            {
+                while (true)
+                {
+                    _go.Wait();
+                    if (_stop) return;
+                    var data = _encoder.Take(out bool isKey);
+                    _started.TryDequeue(out long t0);
+                    Done.Set();
+                    double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                    if (data.Length == 0) { Interlocked.Decrement(ref _s._inFlight); continue; }
+                    if (!ReferenceEquals(sps, _encoder.Sps) || !ReferenceEquals(pps, _encoder.Pps))
+                    {
+                        (sps, pps) = (_encoder.Sps, _encoder.Pps);
+                        _link.Send(Msg.Codec, [
+                            .. BitConverter.GetBytes((ushort)_w), .. BitConverter.GetBytes((ushort)_h),
+                            .. BitConverter.GetBytes((ushort)sps.Length), .. BitConverter.GetBytes((ushort)pps.Length),
+                            .. sps, .. pps]);
+                    }
+                    uint id = ++_s._frame;
+                    BinaryPrimitives.WriteUInt32LittleEndian(_head, id);
+                    _head[4] = (byte)(isKey ? 1 : 0);
+                    _s._lastSize = data.Length;
+                    lock (_s._sentAt)
+                    {
+                        _s._sentAt[id] = Stopwatch.GetTimestamp();
+                        _s._nFrames++; _s._bytes += data.Length; _s._encodeMs += ms; _s._biggest = Math.Max(_s._biggest, data.Length);
+                    }
+                    _link.Send(Msg.Video, _head, data);
+                }
+            }
+            catch (Exception e) { _error = e; _s._acked.Set(); }
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            _go.Release();
+            _thread.Join(2500);
+            // Frames that never left will never be acknowledged.
+            Interlocked.Add(ref _s._inFlight, -_started.Count);
+            _go.Dispose();
+            Done.Dispose();
+        }
     }
 
     void SendCursor(CursorState c)
@@ -299,10 +366,13 @@ sealed class Session(Link link, string display, int mbps) : IDisposable
         {
             if (_nFrames > 0 && _nAcks > 0)
                 Log.Info($"{_nFrames / 5.0:0.0} fps, {_bytes * 8 / 5e6:0.0} Mbit/s, encode {_encodeMs / _nFrames:0.0} ms, " +
-                         $"send+decode {_rttMs / _nAcks:0.0} ms (worst {_worstRtt:0}), iPad decode {_decodeMs / _nAcks:0.0} ms");
-            _nFrames = _nAcks = 0; _bytes = 0; _encodeMs = _rttMs = _decodeMs = _worstRtt = 0;
+                         $"send+decode {_rttMs / _nAcks:0.0} ms (worst {_worstRtt:0}), iPad decode {_decodeMs / _nAcks:0.0} ms, biggest frame {_biggest / 1024} KB");
+            _nFrames = _nAcks = _biggest = 0; _bytes = 0; _encodeMs = _rttMs = _decodeMs = _worstRtt = 0;
         }
     }
 
     public void Dispose() => Close();
+
+    [System.Runtime.InteropServices.DllImport("winmm")] static extern int timeBeginPeriod(int ms);
+    [System.Runtime.InteropServices.DllImport("winmm")] static extern int timeEndPeriod(int ms);
 }

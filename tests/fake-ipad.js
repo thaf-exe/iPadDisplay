@@ -58,6 +58,7 @@ net.createServer(s => {
       delay ? setTimeout(() => send(0x80, ack), delay) : send(0x80, ack);
     } else if (type === 0x12) stats.cursorPos++;
     else if (type === 0x13) stats.shapes.push(`${p.readUInt16LE(0)}x${p.readUInt16LE(2)}:${p.length - 4}`);
+    else if (type === 0x15) stats.config = p.toString('hex');
     else if (type === 0x14) { stats.pings++; send(0x83); }
   };
   s.on('data', d => {

@@ -31,6 +31,7 @@ with separate keys and counters for each direction.
 | 12 CursorPos | x i16, y i16 (top-left of the image, desktop pixels), visible u8 |
 | 13 CursorShape | width u16, height u16, premultiplied BGRA |
 | 14 Ping | empty, every second |
+| 15 Config | decoder mode u8: 0 real-time, 1 not real-time, 2 system default, 3 real-time with playback hint, 4 synchronous |
 
 **iPad to PC**
 

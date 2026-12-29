@@ -1,53 +1,141 @@
 # iPad Display
 
-Turns a first-generation iPad Air (iOS 12) into a touch-enabled second monitor for a Windows PC,
-over USB or Wi-Fi.
+Use an old iPad as a touch-enabled second monitor for a Windows PC, over USB or Wi-Fi.
 
-- `host/`: Windows tray app. Creates the virtual monitor, captures and encodes it on the GPU, injects touch.
-- `ipad/`: iPad app. Decodes in hardware into a system video layer and sends touches back.
-- `tests/`: a stand-in iPad and a test window, for checking the host without a device.
-- `PROTOCOL.md`: what the two say to each other.
+Built for the first-generation iPad Air on iOS 12, which most current second-display apps no longer
+support. Windows sees a real extra monitor. The PC's GPU encodes it, the iPad decodes it in
+hardware, and touches go back as real Windows multi-touch.
 
-## 1. Windows
+- **Sharp:** the iPad's native 2048x1536 at about 60 frames per second
+- **Light:** close to no CPU or GPU use while the picture is still
+- **USB first:** switches to the cable when it is plugged in, and to Wi-Fi when it is not
+- **Private:** Wi-Fi is encrypted, with a key exchanged once over the cable. There are no accounts or servers.
 
-Needs the .NET 10 SDK, the [Parsec Virtual Display Driver](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe)
-(the Parsec app is not required) and Apple Mobile Device Support for USB.
+## Performance
 
-    dotnet build host -c Release -o dist
+Measured over USB with an RTX 4070 Laptop GPU, an i9-14900HX and a first-generation iPad Air at 2048x1536:
 
-Run `dist\iPadDisplay.exe` (quit it before rebuilding). In its tray menu choose
-**Enable native iPad resolution (admin)** once. This adds 2048x1536 and 1024x768 to the driver's
-list in `HKLM\SOFTWARE\Parsec\vdd`. Without it the display runs at 1920x1080.
+| | Still picture | Constant 60 fps motion |
+|---|---|---|
+| CPU, whole system | about 0% | about 1% |
+| GPU video encoder | 2% | 49%, at power-saving clocks |
+| Memory | 95 MB | 99 MB |
 
-## 2. iPad app
+Capturing a frame to having it decoded on the iPad takes roughly 25 to 32 ms, of which the iPad's
+decoder accounts for about 16. Waiting for each screen to refresh comes on top.
 
-Push the repository to GitHub. The **iPad app** workflow builds it; download the `iPadDisplay`
-artifact from the finished run. It holds:
+## Requirements
 
-- `iPadDisplay.ipa`: install over USB with [Sideloadly](https://sideloadly.io) and an Apple ID.
-  With a free Apple ID it must be re-signed every 7 days.
-- `iPadDisplay.deb`: for a jailbroken iPad. Does not expire.
+**PC**
 
-## 3. Use
+- Windows 11 (the only version tested), with an NVIDIA or Intel GPU
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [Parsec Virtual Display Driver 0.45](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe). The Parsec app is not needed.
+- Apple Mobile Device Support for USB, which is installed with iTunes from Apple's website
 
-1. Connect the cable, tap **Trust** if asked, and open **PC Display** on the iPad. The first cable
-   connection also pairs the two for Wi-Fi.
-2. Without the cable, open the app on the same Wi-Fi network. Plugging in switches to USB by itself.
-3. In Windows display settings, drag the new monitor to where the iPad stands and set its scale to
-   200%. Windows remembers both.
+**iPad**
 
-Four- and five-finger gestures belong to iOS; turn them off under
-Settings > General > Multitasking & Dock to send them to Windows.
+- A 64-bit iPad on iOS 12 or later. Only the first-generation iPad Air on iOS 12.5.7 has been tested.
 
-## Tuning
+## Setup
 
-`%APPDATA%\iPadDisplay\settings.json` holds `UsbMbps` and `WifiMbps`; restart the app after editing.
-`log.txt` beside it reports frame rate and delay every five seconds. If *iPad decode* stays above
-about 16 ms at 2048x1536, the iPad cannot keep up at that size, so choose a smaller resolution.
+### 1. Windows app
 
-## Testing without an iPad
+```
+dotnet build host -c Release -o dist
+```
 
-    dotnet build host -c Release -o dist
-    dotnet build tests/TestWindow -c Release
-    bash tests/loopback.sh <scratch folder> usb 10
-    bash tests/loopback.sh <scratch folder> wifi 10    # after one usb run, which pairs
+Run `dist\iPadDisplay.exe`; it lives in the system tray. In its menu, choose **Enable native iPad
+resolution (admin)** once. This adds 2048x1536 and 1024x768 to the driver's list under
+`HKLM\SOFTWARE\Parsec\vdd` and restarts the driver. Without it, the display runs at 1920x1080.
+
+### 2. iPad app
+
+No Mac is needed: GitHub Actions builds the app. Fork this repository, run the **iPad app** workflow
+from the **Actions** tab, and download the `iPadDisplay` artifact from the finished run. It contains:
+
+| File | For | Expires |
+|---|---|---|
+| `iPadDisplay.ipa` | Any iPad, installed with [Sideloadly](https://sideloadly.io) and an Apple ID | After 7 days with a free Apple ID; sign it again to renew |
+| `iPadDisplay.deb` | Jailbroken iPads (not tested yet) | Never |
+
+After sideloading, trust your Apple ID on the iPad under **Settings > General > Device Management**.
+
+With a Mac and Xcode, `bash ipad/build.sh` builds the same files.
+
+### 3. Connect
+
+1. Plug in the cable, tap **Trust** if asked, and open **PC Display** on the iPad.
+2. In Windows display settings, set the new monitor's scale to 200% and drag it to where the iPad
+   stands. Windows remembers both.
+3. To let Windows have four- and five-finger gestures, turn them off on the iPad under
+   **Settings > General > Multitasking & Dock**.
+
+The first cable connection also pairs the two for Wi-Fi. After that, opening the app on the same
+network is enough.
+
+## Settings
+
+The tray menu has resolution, graphics chip, Wi-Fi and start with Windows. **Automatic** uses the
+NVIDIA GPU on mains power and the Intel one on battery.
+
+`%APPDATA%\iPadDisplay\settings.json` also holds the bit rates, `UsbMbps` and `WifiMbps`. Restart the
+app after editing it.
+
+## Troubleshooting
+
+`log.txt`, in the same folder and in the tray menu, records connections, and frame rate and delay
+every five seconds.
+
+| Problem | Try |
+|---|---|
+| Stuck on "Waiting for your PC" | Unlock the iPad, keep the app on screen, and check that the Apple Mobile Device Service is running |
+| Everything is tiny | Set the monitor's scale to 200% in Windows |
+| Low frame rate | If *iPad decode* in the log stays above about 16 ms, choose 1024x768 |
+| Stutter on Wi-Fi | Use a 5 GHz network, or the cable |
+| The iPad app no longer opens | Its signature has expired; install it again with Sideloadly |
+
+## Known limits
+
+- Touch does not reach programs running as administrator. Windows blocks it.
+- No sound; the PC keeps playing it.
+- The iPad app must stay on screen. Leaving it disconnects the display, and Windows removes the
+  monitor after about ten seconds.
+
+## How it works
+
+| Folder | Contents |
+|---|---|
+| `host/` | Windows tray app (C#): virtual monitor, capture, encoding, touch injection |
+| `ipad/` | iPad app (Objective-C, no dependencies): decoding, display, touch |
+| `tests/` | A stand-in iPad and a test window |
+
+What keeps the delay low:
+
+- Frames stay on the GPU from capture to encoder, and go straight from the iPad's decoder to a system video layer.
+- The mouse pointer is sent separately, so moving it does not re-encode the screen.
+- At most two frames are in flight, so a slow moment skips frames and never builds up lag.
+- Frame size is limited, and a still picture is sharpened only until it stops improving.
+
+The wire format is described in [PROTOCOL.md](PROTOCOL.md).
+
+### Testing without an iPad
+
+Needs Node.js and Git Bash. The tests attach a virtual monitor, so the screens blink.
+
+```
+dotnet build host -c Release -o dist
+dotnet build tests/TestWindow -c Release
+bash tests/loopback.sh <scratch folder> usb 10
+bash tests/loopback.sh <scratch folder> wifi 10    # after one usb run, which pairs
+```
+
+`tests/ipad-tune.sh` compares decoder modes on a real iPad.
+
+## Credits
+
+- [Parsec](https://parsec.app) for the virtual display driver
+- [nomi-san/parsec-vdd](https://github.com/nomi-san/parsec-vdd) for documenting how to control it
+- [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) for the DirectX bindings
+
+This project is not affiliated with Apple or Parsec.

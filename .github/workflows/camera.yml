@@ -1,0 +1,28 @@
+name: Windows camera component
+on:
+  push:
+    branches: [main]
+    paths: ["camera/**", "tests/camera-app.cpp", ".github/workflows/camera.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with Visual Studio
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          mkdir camera\bin
+          cd camera
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /LD camera.cpp /Fe:bin\iPadCamera.dll /link /DEF:camera.def mfplat.lib mf.lib mfuuid.lib ole32.lib propsys.lib user32.lib || exit /b 1
+          cl /nologo /std:c++17 /O2 /MT /EHsc /DUNICODE ..\tests\camera-app.cpp /Fe:bin\camera-app.exe /link mfplat.lib mf.lib mfreadwrite.lib mfuuid.lib ole32.lib || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iPadCamera
+          path: |
+            camera/bin/iPadCamera.dll
+            camera/bin/camera-app.exe

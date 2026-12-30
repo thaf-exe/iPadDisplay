@@ -16,6 +16,7 @@ sealed class Service(Settings settings)
     /// Set when the preferred chip's encoder failed; flips again if the other one fails too.
     bool _useOther;
     volatile Session? _session;
+    readonly CameraHub _cameras = new(settings);
 
     public event Action<string>? Status;
 
@@ -46,7 +47,7 @@ sealed class Service(Settings settings)
                 {
                     if (_display != null && (!_display.Attached || _display.Width != settings.Width || _display.Height != settings.Height || _gpu != settings.Gpu)) DropDisplay();
                     _display ??= new VirtualDisplay(settings.Width, settings.Height, settings.Hz, ((_gpu = settings.Gpu) == "NVIDIA") ^ _useOther);
-                    using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps, settings.IpadDecoder);
+                    using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps, settings.IpadDecoder, _cameras);
                     Status?.Invoke(link.IsUsb ? "Connected by USB" : "Connected by Wi-Fi");
                     s.Run(() => !link.IsUsb && UsbReady());
                 }
@@ -70,9 +71,11 @@ sealed class Service(Settings settings)
             }
             // Keep the monitor briefly so switching cable to Wi-Fi does not shuffle the user's windows.
             if (_display != null && Environment.TickCount64 - lostAt > 10_000) DropDisplay();
+            if (link == null && Environment.TickCount64 - lostAt > 10_000) _cameras.Hide();
             _wake.WaitOne(link != null ? Math.Min(300 << Math.Min(failures, 5), 5000) : 1500);
         }
         DropDisplay();
+        _cameras.Dispose();
 
         void Report(string message)
         {
@@ -115,7 +118,7 @@ sealed class Service(Settings settings)
 }
 
 /// One live connection: capture and encode on one thread, listen on another.
-sealed class Session(Link link, string display, int mbps, byte decoder) : IDisposable
+sealed class Session(Link link, string display, int mbps, byte decoder, CameraHub cameras) : IDisposable
 {
     const int MaxInFlight = 2; // one on the wire, one decoding; anything more is just added delay
     const double FrameMs = 1000.0 / 60;
@@ -144,6 +147,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
         Log.Info($"iPad {link.PanelWidth}x{link.PanelHeight} connected over {(link.IsUsb ? "USB" : "Wi-Fi (encrypted)")}, {mbps} Mbit/s");
         link.Send(Msg.Config, [decoder]);
         _camera = CameraProbe.FromEnvironment(link);
+        if (_camera == null) cameras.Attach(link);
         _ = timeBeginPeriod(1); // precise timers cost power, so only while connected
         var reader = new Thread(Listen) { IsBackground = true, Name = "listen", Priority = ThreadPriority.AboveNormal };
         reader.Start();
@@ -178,6 +182,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
         {
             Thread.CurrentThread.Priority = ThreadPriority.Normal;
             _ = timeEndPeriod(1);
+            cameras.Detach(link);
             Close();
             reader.Join(3000);
             housekeeping.Join(3000);
@@ -369,7 +374,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
                         break;
                     case Msg.Touch: _touch?.Handle(body); break;
                     case Msg.KeyframeRequest: _wantKey = true; break;
-                    case Msg.CameraFormat or Msg.CameraFrame or Msg.CameraStatus: _camera?.Handle(type, body); break;
+                    case Msg.CameraFormat or Msg.CameraFrame or Msg.CameraStatus: if (_camera != null) _camera.Handle(type, body); else cameras.Handle(type, body); break;
                 }
             }
         }

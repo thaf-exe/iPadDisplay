@@ -18,6 +18,9 @@ sealed class Settings
     public byte IpadDecoder { get; set; }
     public int UsbMbps { get; set; } = 60;
     public int WifiMbps { get; set; } = 25;
+    /// Offer the iPad's cameras to Windows apps, once installed.
+    public bool Cameras { get; set; } = true;
+    public int CameraMbps { get; set; } = 6;
     public bool Wifi { get; set; } = true;
     public string? LastIp { get; set; }
 
@@ -49,6 +52,7 @@ sealed class Settings
         if (Hz is < 24 or > 240) Hz = 60;
         if (Gpu is not ("Auto" or "NVIDIA" or "Intel")) Gpu = "Auto";
         if (IpadDecoder > 4) IpadDecoder = 0;
+        CameraMbps = Math.Clamp(CameraMbps, 1, 20);
         UsbMbps = Math.Clamp(UsbMbps, 2, 150);
         WifiMbps = Math.Clamp(WifiMbps, 2, 150);
         return this;

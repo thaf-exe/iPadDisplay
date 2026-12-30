@@ -101,6 +101,10 @@ static class Program
         wifi.CheckedChanged += (_, _) => { settings.Wifi = wifi.Checked; settings.Save(); service.Restart(); };
         menu.Items.Add(wifi);
 
+        var cameras = new ToolStripMenuItem("iPad cameras") { CheckOnClick = true, Checked = settings.Cameras };
+        cameras.CheckedChanged += (_, _) => { settings.Cameras = cameras.Checked; settings.Save(); service.Restart(); };
+        menu.Items.Add(cameras);
+
         var login = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true };
         using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) login.Checked = k?.GetValue("iPadDisplay") != null;
         login.CheckedChanged += (_, _) =>
@@ -110,14 +114,14 @@ static class Program
         };
         menu.Items.Add(login);
 
-        var setup = new ToolStripMenuItem("Enable native iPad resolution (admin)", null, (_, _) => Setup());
+        var setup = new ToolStripMenuItem("Install resolution and cameras (admin)", null, (_, _) => { if (Setup() == 0) service.Restart(); });
         menu.Items.Add(setup);
         menu.Items.Add("Open log", null, (_, _) => Process.Start(new ProcessStartInfo(Settings.LogPath) { UseShellExecute = true }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => Application.Exit());
         menu.Opening += (_, _) =>
         {
-            setup.Visible = !VirtualDisplay.CustomModesInstalled();
+            setup.Visible = !VirtualDisplay.CustomModesInstalled() || !CameraHub.Installed();
             foreach (ToolStripMenuItem m in gpu.DropDownItems) m.Checked = (string?)m.Tag == (settings.Gpu == "NVIDIA" ? "NVIDIA" : "Auto");
             foreach (ToolStripMenuItem m in res.DropDownItems) m.Checked = m.Tag is (int w, int h) && w == settings.Width && h == settings.Height;
         };
@@ -142,6 +146,8 @@ static class Program
         }
         try
         {
+            string done = CameraHub.Install() ? "The iPad cameras are installed." : "The camera component is not part of this build.";
+            if (VirtualDisplay.CustomModesInstalled()) { MessageBox.Show(done, "iPad Display"); return 0; }
             VirtualDisplay.InstallCustomModes();
             // The driver reads its mode list only when its device starts.
             using var p = Process.Start(new ProcessStartInfo("pnputil.exe", "/restart-device /deviceid Root\\Parsec\\VDA") { UseShellExecute = false, CreateNoWindow = true })!;

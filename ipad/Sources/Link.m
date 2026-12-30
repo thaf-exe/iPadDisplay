@@ -1,6 +1,7 @@
 #import "Link.h"
 #import <CommonCrypto/CommonCrypto.h>
 #import <arpa/inet.h>
+#import <stdatomic.h>
 #import <ifaddrs.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
@@ -83,6 +84,7 @@ static BOOL Same(const uint8_t *a, const uint8_t *b, size_t n) {
     BOOL _secure;
     uint8_t _sendKey[32], _recvKey[32], _sendMac[32], _recvMac[32];
     uint64_t _sendSeq, _recvSeq;
+    atomic_int _cameraBacklog;
 }
 
 - (instancetype)initWithSocket:(int)fd usb:(BOOL)usb delegate:(id<LinkDelegate>)delegate width:(int)w height:(int)h {
@@ -115,6 +117,14 @@ static BOOL Same(const uint8_t *a, const uint8_t *b, size_t n) {
     [plain appendBytes:&t length:1];
     if (length) [plain appendBytes:bytes length:length];
     dispatch_async(_sendQueue, ^{ [self write:plain]; });
+}
+
+- (int)cameraBacklog { return atomic_load(&_cameraBacklog); }
+
+- (void)sendCameraFrame:(NSData *)frame {
+    atomic_fetch_add(&_cameraBacklog, 1);
+    [self send:MsgCameraFrame bytes:frame.bytes length:frame.length];
+    dispatch_async(_sendQueue, ^{ atomic_fetch_sub(&self->_cameraBacklog, 1); });
 }
 
 - (void)write:(NSData *)plain {

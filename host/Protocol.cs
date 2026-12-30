@@ -16,8 +16,10 @@ enum Msg : byte
     AuthOk = 0x04,
     // host -> iPad
     Codec = 0x10, Video = 0x11, CursorPos = 0x12, CursorShape = 0x13, Ping = 0x14, Config = 0x15,
+    Camera = 0x16, CameraKeyframe = 0x17,
     // iPad -> host
     Ack = 0x80, Touch = 0x81, KeyframeRequest = 0x82, Pong = 0x83,
+    CameraFormat = 0x84, CameraFrame = 0x85, CameraStatus = 0x86,
 }
 
 /// One framed connection to the iPad. USB is plaintext (already a trusted, paired cable);
@@ -26,7 +28,7 @@ sealed class Link : IDisposable
 {
     public const int Port = 7700;
     const int Version = 1;
-    const int MaxIncoming = 1 << 16; // the iPad only ever sends small messages
+    const int MaxIncoming = 4 << 20; // a camera key frame is by far the largest message
     static readonly byte[] Magic = "IPDD"u8.ToArray();
 
     readonly Socket _socket;

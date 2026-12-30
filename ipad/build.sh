@@ -23,7 +23,7 @@ cp -R "$app" $root/Applications/
 cat > $root/DEBIAN/control <<C
 Package: local.ipaddisplay
 Name: iPad Display
-Version: 1.0
+Version: 1.1
 Architecture: iphoneos-arm
 Description: Second display for a Windows PC
 Maintainer: local

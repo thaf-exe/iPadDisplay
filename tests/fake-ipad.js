@@ -10,6 +10,25 @@ const deviceId = Buffer.alloc(16, 0xAB);
 const stats = { codec: null, video: 0, keys: 0, bytes: 0, cursorPos: 0, shapes: [], pings: 0, badRecords: 0, connections: 0, errors: [] };
 const file = out ? fs.openSync(out, 'w') : null;
 
+// Plays an Annex B file as if it were the iPad's camera. Make one with: ffmpeg -f lavfi -i testsrc2=s=1280x720:r=30
+//   -t 10 -c:v libx264 -bf 0 -g 9999 -x264-params aud=1 camera.h264
+function playCamera(s, send, which) {
+  const f = fs.readFileSync(arg('camera')), at = [];
+  for (let i = 0; (i = f.indexOf(Buffer.from([0, 0, 1]), i)) >= 0; i += 3) at.push(i + 3);
+  const units = at.map((a, k) => { let e = k + 1 < at.length ? at[k + 1] - 3 : f.length; while (e > a && f[e - 1] === 0) e--; return f.subarray(a, e); });
+  const frames = []; let sps, pps;
+  for (const u of units) { const t = u[0] & 31; if (t === 9) frames.push({ key: 0, nal: [] }); else if (t === 7) sps = u; else if (t === 8) pps = u; else if (t !== 6) { const q = frames[frames.length - 1]; q.nal.push(u); if (t === 5) q.key = 1; } }
+  const w = +arg('camera-width', 1280), h = +arg('camera-height', 720);
+  s.camAt = 0;
+  s.cam = setInterval(() => {
+    if (s.destroyed) return clearInterval(s.cam);
+    const q = frames[s.camAt++ % frames.length];
+    if (q.key) { const b = Buffer.alloc(9); b[0] = which; [w, h, sps.length, pps.length].forEach((v, i) => b.writeUInt16LE(v, 1 + i * 2)); send(0x84, Buffer.concat([b, sps, pps])); }
+    const head = Buffer.alloc(5); head[0] = q.key; head.writeUInt32LE(40000, 1);
+    send(0x85, Buffer.concat([head, ...q.nal.flatMap(u => { const l = Buffer.alloc(4); l.writeUInt32BE(u.length); return [l, u]; })]));
+  }, 1000 / 30);
+}
+
 net.createServer(s => {
   stats.connections++;
   s.setNoDelay(true);
@@ -65,6 +84,12 @@ net.createServer(s => {
       delay ? setTimeout(() => send(0x80, ack), delay) : send(0x80, ack);
     } else if (type === 0x12) stats.cursorPos++;
     else if (type === 0x13) stats.shapes.push(`${p.readUInt16LE(0)}x${p.readUInt16LE(2)}:${p.length - 4}`);
+    else if (type === 0x16) {
+      stats.camera = `which=${p[0]} ${p.readUInt16LE(1)}x${p.readUInt16LE(3)}@${p[5]} ${p.readUInt32LE(6)}`;
+      clearInterval(s.cam);
+      send(0x86, Buffer.from([p[0], p[0] ? 1 : 0]));
+      if (p[0] && arg('camera')) playCamera(s, send, p[0]);
+    } else if (type === 0x17) s.camAt = 0;
     else if (type === 0x15) stats.config = p.toString('hex');
     else if (type === 0x14) { stats.pings++; send(0x83); }
   };

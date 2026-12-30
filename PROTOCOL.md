@@ -32,6 +32,8 @@ with separate keys and counters for each direction.
 | 13 CursorShape | width u16, height u16, premultiplied BGRA |
 | 14 Ping | empty, every second |
 | 15 Config | decoder mode u8: 0 real-time, 1 not real-time, 2 system default, 3 real-time with playback hint, 4 synchronous |
+| 16 Camera | which u8 (0 off, 1 front, 2 back), width u16, height u16, frames per second u8, bits per second u32 |
+| 17 CameraKeyframe | empty |
 
 **iPad to PC**
 
@@ -40,3 +42,6 @@ with separate keys and counters for each direction.
 | 80 Ack | frame u32, decode time in microseconds u32. At most two frames are ever unacknowledged. |
 | 81 Touch | count u8, then per finger: slot u8, phase u8 (0 down, 1 move, 2 up), x u16, y u16 (0..65535 of the desktop) |
 | 82 KeyframeRequest, 83 Pong | empty |
+| 84 CameraFormat | which u8, width u16, height u16, SPS length u16, PPS length u16, SPS, PPS |
+| 85 CameraFrame | key u8, age of the picture when sent in microseconds u32, H.264 NAL units with 4-byte big-endian lengths |
+| 86 CameraStatus | which u8, status u8 (0 off, 1 on, 2 permission denied, 3 failed) |

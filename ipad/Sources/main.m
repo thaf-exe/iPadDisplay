@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "Camera.h"
 #import "Decoder.h"
 #import "Link.h"
 
@@ -15,6 +16,8 @@ static const int kMaxTouches = 10;
     CALayer *_cursor;
     UILabel *_label;
     Decoder *_decoder;
+    Camera *_camera;
+    UILabel *_badge;            // shown whenever the camera is on
     CGSize _desktop;            // pixels; main thread
     CGPoint _cursorAt;          // desktop pixels; main thread
     Link *_link;                // guarded by @synchronized(self)
@@ -55,6 +58,22 @@ static const int kMaxTouches = 10;
     };
     _decoder.needsKeyframe = ^{ [[weak current] send:MsgKeyframeRequest bytes:NULL length:0]; };
 
+    _badge = [[UILabel alloc] initWithFrame:CGRectMake(0, 8, 130, 26)];
+    _badge.text = @"\u25CF Camera on";
+    _badge.textAlignment = NSTextAlignmentCenter;
+    _badge.font = [UIFont boldSystemFontOfSize:14];
+    _badge.textColor = UIColor.whiteColor;
+    _badge.backgroundColor = [UIColor colorWithRed:0.75 green:0.1 blue:0.1 alpha:1];
+    _badge.layer.cornerRadius = 13;
+    _badge.clipsToBounds = YES;
+    _badge.hidden = YES;
+    [self.view addSubview:_badge];
+    _camera = [Camera new];
+    _camera.changed = ^(BOOL on) {
+        ScreenController *me = weak;
+        if (me) me->_badge.hidden = !on;
+    };
+
     CGSize px = UIScreen.mainScreen.nativeBounds.size; // always reported in portrait
     _server = [[LinkServer alloc] initWithDelegate:self panelWidth:(int)MAX(px.width, px.height) height:(int)MIN(px.width, px.height)];
     [self showWaiting];
@@ -65,6 +84,7 @@ static const int kMaxTouches = 10;
 - (void)resume { [_server start]; [self showWaiting]; }
 
 - (void)pause {
+    [_camera stop];
     [_server stop];
     [[self current] close];
 }
@@ -93,6 +113,7 @@ static const int kMaxTouches = 10;
     [CATransaction begin];
     CATransaction.disableActions = YES;
     _video.frame = self.view.bounds;
+    _badge.center = CGPointMake(CGRectGetMidX(self.view.bounds), _badge.center.y);
     [self placeCursor];
     [CATransaction commit];
 }
@@ -112,6 +133,7 @@ static const int kMaxTouches = 10;
     Link *old;
     @synchronized (self) { old = _link; _link = link; }
     [old close]; // a cable replaces Wi-Fi
+    [_camera stop];
     [_decoder reset];
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_label.hidden = YES;
@@ -124,6 +146,7 @@ static const int kMaxTouches = 10;
         if (_link != link) return;
         _link = nil;
     }
+    [_camera stop];
     dispatch_async(dispatch_get_main_queue(), ^{ [self showWaiting]; });
 }
 
@@ -139,6 +162,10 @@ static const int kMaxTouches = 10;
     }
     if (type == MsgConfig && n >= 1) {
         _decoder.mode = p[0];
+    } else if (type == MsgCamera) {
+        [_camera handle:p length:n link:link];
+    } else if (type == MsgCameraKeyframe) {
+        [_camera requestKeyframe];
     } else if (type == MsgCodec && n >= 8) {
         uint16_t v[4];
         memcpy(v, p, 8);

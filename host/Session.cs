@@ -126,6 +126,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
     readonly Dictionary<uint, long> _sentAt = [];
     volatile bool _closed, _wantKey;
     volatile TouchInjector? _touch;
+    CameraProbe? _camera;
     int _inFlight;
     volatile int _lastSize;
     int _biggest;
@@ -142,6 +143,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
     {
         Log.Info($"iPad {link.PanelWidth}x{link.PanelHeight} connected over {(link.IsUsb ? "USB" : "Wi-Fi (encrypted)")}, {mbps} Mbit/s");
         link.Send(Msg.Config, [decoder]);
+        _camera = CameraProbe.FromEnvironment(link);
         _ = timeBeginPeriod(1); // precise timers cost power, so only while connected
         var reader = new Thread(Listen) { IsBackground = true, Name = "listen", Priority = ThreadPriority.AboveNormal };
         reader.Start();
@@ -367,6 +369,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
                         break;
                     case Msg.Touch: _touch?.Handle(body); break;
                     case Msg.KeyframeRequest: _wantKey = true; break;
+                    case Msg.CameraFormat or Msg.CameraFrame or Msg.CameraStatus: _camera?.Handle(type, body); break;
                 }
             }
         }

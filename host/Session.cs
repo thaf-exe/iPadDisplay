@@ -13,7 +13,8 @@ sealed class Service(Settings settings)
     Thread? _thread;
     VirtualDisplay? _display;
     string _gpu = "";
-    bool _nvidiaFailed;
+    /// Set when the preferred chip's encoder failed; flips again if the other one fails too.
+    bool _useOther;
     volatile Session? _session;
 
     public event Action<string>? Status;
@@ -21,7 +22,7 @@ sealed class Service(Settings settings)
     public void Start() { _thread = new Thread(Run) { IsBackground = true, Name = "service" }; _thread.Start(); }
 
     /// Applies changed settings by reconnecting.
-    public void Restart() { _session?.Close(); _wake.Set(); }
+    public void Restart() { _useOther = false; _session?.Close(); _wake.Set(); }
 
     public void Stop() { _stop.Set(); _session?.Close(); _wake.Set(); _thread?.Join(8000); }
 
@@ -44,9 +45,8 @@ sealed class Service(Settings settings)
                 try
                 {
                     if (_display != null && (!_display.Attached || _display.Width != settings.Width || _display.Height != settings.Height || _gpu != settings.Gpu)) DropDisplay();
-                    _display ??= new VirtualDisplay(settings.Width, settings.Height, _gpu = settings.Gpu, _nvidiaFailed);
+                    _display ??= new VirtualDisplay(settings.Width, settings.Height, settings.Hz, ((_gpu = settings.Gpu) == "NVIDIA") ^ _useOther);
                     using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps, settings.IpadDecoder);
-                    lastError = null;
                     Status?.Invoke(link.IsUsb ? "Connected by USB" : "Connected by Wi-Fi");
                     s.Run(() => !link.IsUsb && UsbReady());
                 }
@@ -54,8 +54,9 @@ sealed class Service(Settings settings)
                 catch (EncoderUnavailableException e)
                 {
                     Report(problem = e.Message);
-                    // Both chips can drive the display, so fall back rather than fail.
-                    if (!_nvidiaFailed) { _nvidiaFailed = true; Log.Info("Using the Intel graphics chip instead."); }
+                    // Either chip can drive the display, so change over rather than fail.
+                    _useOther = !_useOther;
+                    Log.Info("Trying the other graphics chip.");
                     DropDisplay();
                 }
                 // Nothing that goes wrong with one connection may end the program; the loop tries again.
@@ -63,7 +64,8 @@ sealed class Service(Settings settings)
                 finally { _session = null; link.Dispose(); }
                 lostAt = Environment.TickCount64;
                 // Retry quickly after a drop, but slow down if every attempt fails at once.
-                failures = problem != null && lostAt - began < 5000 ? failures + 1 : 0;
+                failures = problem != null && lostAt - began < 10_000 ? failures + 1 : 0;
+                if (failures == 0) lastError = null; // worth reporting again
                 Status?.Invoke(failures > 1 ? "Problem: " + problem : "Waiting for iPad");
             }
             // Keep the monitor briefly so switching cable to Wi-Fi does not shuffle the user's windows.
@@ -129,6 +131,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
     int _biggest;
     uint _frame;
     readonly byte[] _head = new byte[12];
+    readonly Stopwatch _sinceCursor = Stopwatch.StartNew();
 
     // Rolling statistics for the log.
     int _nFrames; long _bytes; double _encodeMs, _rttMs, _decodeMs, _worstRtt; int _nAcks;
@@ -145,15 +148,25 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
         var housekeeping = new Thread(() => Housekeep(betterLinkAvailable)) { IsBackground = true, Name = "housekeeping" };
         housekeeping.Start();
         Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+        using var dots = new TouchDots();
         try
         {
             int failures = 0;
+            long missingSince = 0;
             while (!_closed)
             {
+                long began = Environment.TickCount64;
                 try { Stream(); failures = 0; }
+                catch (DisplayMissingException) when (!_closed)
+                {
+                    if (missingSince == 0 || began - missingSince > 10_000) missingSince = began;
+                    if (Environment.TickCount64 - missingSince > 5000) throw;
+                    Thread.Sleep(100);
+                }
                 catch (SharpGenException e) when (!_closed)
                 {
                     // Resolution change, lock screen, UAC prompt or GPU reset: rebuild and carry on.
+                    if (Environment.TickCount64 - began > 5000) failures = 0;
                     if (failures++ == 0) Log.Info($"Capture interrupted, rebuilding ({e.ResultCode}).");
                     Thread.Sleep(Math.Min(1000, 100 * failures));
                 }
@@ -171,10 +184,12 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
 
     void Stream()
     {
-        using var capture = new Capture(display);
-        using var encoder = new Encoder(capture.Device, capture.AdapterLuid, capture.Width, capture.Height, mbps);
-        using var touch = new TouchInjector(capture.Bounds);
-        Log.Info($"Streaming {capture.Width}x{capture.Height} from {capture.AdapterName} with {encoder.Name}");
+        using var capture = new Capture(display, link.PanelWidth, link.PanelHeight);
+        using var encoder = new Encoder(capture.Device, capture.AdapterLuid, capture.EncodedWidth, capture.EncodedHeight, mbps);
+        using var touch = new TouchInjector(display, capture.Bounds);
+        string size = $"{capture.Width}x{capture.Height}";
+        if (capture.EncodedWidth != capture.Width) size += $" (sent as {capture.EncodedWidth}x{capture.EncodedHeight})";
+        Log.Info($"Streaming {size} from {capture.AdapterName} with {encoder.Name}");
         _touch = touch;
         bool dirty = false, haveImage = false;
         _wantKey = true;
@@ -198,11 +213,14 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
                 // encoded only peek. The pointer still gets through every couple of milliseconds.
                 if (sender.Busy) { sender.Done.WaitOne(2); wait = 0; }
                 else if (dirty && full) { _acked.WaitOne(4); wait = 0; }        // pick up newer pixels before encoding
-                else if (dirty && early > 0) wait = (int)Math.Ceiling(early);
+                // Windows may compose 240 times a second; fetching pictures that cannot be sent is waste.
+                else if (dirty && early > 1) { _acked.WaitOne((int)Math.Min(early, 6)); wait = 0; }
+                else if (dirty && early > 0) wait = 1;
                 else if (dirty || (_wantKey && haveImage)) wait = 0;
                 else if (refine < RefineAfterMs.Length)
                     wait = (int)Math.Clamp(lastChange + RefineAfterMs[refine] - Environment.TickCount64, 0, 500);
                 else wait = 500;
+                if (capture.Cursor.Moved) wait = Math.Min(wait, 4); // held back below; do not leave it stale
 
                 if (capture.Wait(wait))
                 {
@@ -315,8 +333,10 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
             BinaryPrimitives.WriteUInt16LittleEndian(_head.AsSpan(2), (ushort)c.Height);
             link.Send(Msg.CursorShape, _head.AsSpan(0, 4), c.Pixels);
         }
-        if (c.Moved)
+        // Twice per iPad refresh is enough, and spares it a layer update for every mouse report.
+        if (c.Moved && _sinceCursor.ElapsedMilliseconds >= 7)
         {
+            _sinceCursor.Restart();
             c.Moved = false;
             BinaryPrimitives.WriteInt16LittleEndian(_head, (short)c.DrawX);
             BinaryPrimitives.WriteInt16LittleEndian(_head.AsSpan(2), (short)c.DrawY);
@@ -367,6 +387,10 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
                 Thread.Sleep(1000);
                 if (_closed) return;
                 link.Send(Msg.Ping, []);
+                // Connected but no longer showing frames: the picture would stay frozen for good.
+                double oldest;
+                lock (_sentAt) oldest = _sentAt.Count == 0 ? 0 : Stopwatch.GetElapsedTime(_sentAt.Values.Min()).TotalMilliseconds;
+                if (oldest > 3000) { Log.Info("The iPad stopped showing frames; reconnecting."); Close(); return; }
                 if (tick % 3 == 0 && betterLinkAvailable()) { Log.Info("USB cable available, switching to it."); Close(); return; }
                 if (tick % 5 == 0) LogStats();
             }
@@ -385,7 +409,7 @@ sealed class Session(Link link, string display, int mbps, byte decoder) : IDispo
         }
     }
 
-    public void Dispose() => Close();
+    public void Dispose() { Close(); _acked.Dispose(); }
 
     [System.Runtime.InteropServices.DllImport("winmm")] static extern int timeBeginPeriod(int ms);
     [System.Runtime.InteropServices.DllImport("winmm")] static extern int timeEndPeriod(int ms);

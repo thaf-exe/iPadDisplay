@@ -14,7 +14,7 @@ net.createServer(s => {
   stats.connections++;
   s.setNoDelay(true);
   const nonceD = crypto.randomBytes(32);
-  let buf = Buffer.alloc(0), sec = null, ready = !wifi;
+  const born = Date.now(); let tapAt = 0, buf = Buffer.alloc(0), sec = null, ready = !wifi;
   const send = (type, body = Buffer.alloc(0)) => {
     let b = Buffer.concat([Buffer.from([type]), body]);
     if (sec) {
@@ -26,6 +26,10 @@ net.createServer(s => {
     const len = Buffer.alloc(4); len.writeInt32LE(b.length);
     if (!s.destroyed) s.write(Buffer.concat([len, b]));
   };
+  if (has('garbage')) { s.write(crypto.randomBytes(400)); s.on('error', () => {}); return; }
+  if (has('silent')) { s.on('error', () => {}); return; }
+  if (has('stall')) setTimeout(() => { if (stats.connections === 1) s.pause(); }, +arg('stall'));
+  if (has('drop-every')) setTimeout(() => s.destroy(), +arg('drop-every'));
   const hello = Buffer.alloc(9); hello.write('IPDD'); hello[4] = 1; hello.writeUInt16LE(2048, 5); hello.writeUInt16LE(1536, 7);
   send(1, Buffer.concat([hello, deviceId, nonceD]));
 
@@ -52,8 +56,11 @@ net.createServer(s => {
       stats.codec = `${p.readUInt16LE(0)}x${p.readUInt16LE(2)} sps=${p.subarray(8, 8 + sl).toString('hex')}`;
       if (file) for (const n of [p.subarray(8, 8 + sl), p.subarray(8 + sl, 8 + sl + pl)]) { fs.writeSync(file, Buffer.from([0, 0, 0, 1])); fs.writeSync(file, n); }
     } else if (type === 0x11) {
-      stats.video++; stats.bytes += p.length; if (p[4] & 1) stats.keys++;
+      if (tapAt && p.length > 4000) { (stats.lag ??= []).push(Number(process.hrtime.bigint() - tapAt) / 1e6); tapAt = 0; }
+      stats.firstPictureMs ??= Date.now() - born;
+      stats.video++; stats.lastVideo = Date.now(); stats.bytes += p.length; if (p[4] & 1) stats.keys++;
       if (file) for (let at = 5; at < p.length;) { const n = p.readUInt32BE(at); fs.writeSync(file, Buffer.from([0, 0, 0, 1])); fs.writeSync(file, p.subarray(at + 4, at + 4 + n)); at += 4 + n; }
+      if (has('no-ack') && stats.video > 30 && stats.connections === 1) return;
       const ack = Buffer.alloc(8); p.copy(ack, 0, 0, 4); ack.writeUInt32LE(delay * 1000, 4);
       delay ? setTimeout(() => send(0x80, ack), delay) : send(0x80, ack);
     } else if (type === 0x12) stats.cursorPos++;
@@ -66,6 +73,19 @@ net.createServer(s => {
     while (buf.length >= 4) { const n = buf.readInt32LE(0); if (buf.length < 4 + n) break; const m = buf.subarray(4, 4 + n); buf = buf.subarray(4 + n); try { handle(m); } catch (e) { stats.errors.push(e.message); } }
   });
   s.on('error', () => {});
+  if (has('latency')) {
+    // Tap, then time how long the changed picture takes to come back out of the encoder.
+    const tap = ph => { const b = Buffer.alloc(7); b[0] = 1; b[2] = ph; b.writeUInt16LE(52000, 3); b.writeUInt16LE(52000, 5); send(0x81, b); };
+    const gap = +arg('gap', 700);
+    setTimeout(function next() { if (s.destroyed) return; tapAt = process.hrtime.bigint(); tap(0); setTimeout(() => tap(2), 60); setTimeout(next, gap + Math.random() * 17); }, +arg('touch-after', 5000));
+  }
+  if (has('drag')) {
+    // One long, slow drag: a step every 100 ms, so each step's own delay can be seen.
+    const d = (ph, x) => { const b = Buffer.alloc(7); b[0] = 1; b[2] = ph; b.writeUInt16LE(x, 3); b.writeUInt16LE(40000, 5); send(0x81, b); };
+    setTimeout(() => d(0, 10000), 5000);
+    for (let i = 1; i <= 40; i++) setTimeout(() => s.destroyed || d(1, 10000 + i * 1000), 5000 + i * 100);
+    setTimeout(() => s.destroyed || d(2, 50000), 9200);
+  }
   if (has('touch')) {
     // Tap the centre, then a held (motionless) finger at a quarter in, then a two-finger drag.
     const t = (...c) => { const b = Buffer.alloc(1 + c.length * 6); b[0] = c.length; c.forEach(([id, ph, x, y], i) => { const o = 1 + i * 6; b[o] = id; b[o + 1] = ph; b.writeUInt16LE(Math.round(x * 65535), o + 2); b.writeUInt16LE(Math.round(y * 65535), o + 4); }); send(0x81, b); };
@@ -77,4 +97,4 @@ net.createServer(s => {
     at(2300, () => t([0, 2, .3, .5], [1, 2, .7, .5]));
   }
 }).listen(port, '127.0.0.1');
-setTimeout(() => { stats.shapes = [...new Set(stats.shapes)]; console.log(JSON.stringify(stats, null, 1)); process.exit(0); }, +arg('seconds', 20) * 1000);
+setTimeout(() => { if (stats.lag) { const l = stats.lag.sort((a, b) => a - b), q = f => l[Math.floor(f * (l.length - 1))].toFixed(1); stats.lag = `touch to picture ms: n=${l.length} p10 ${q(.1)} median ${q(.5)} p90 ${q(.9)} max ${q(1)}`; } if (stats.lastVideo) stats.lastVideo = `${Date.now() - stats.lastVideo} ms before the end`; stats.shapes = [...new Set(stats.shapes)]; console.log(JSON.stringify(stats, null, 1)); process.exit(0); }, +arg('seconds', 20) * 1000);

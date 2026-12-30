@@ -13,16 +13,16 @@ hardware, and touches go back as real Windows multi-touch.
 
 ## Performance
 
-Measured over USB with an RTX 4070 Laptop GPU, an i9-14900HX and a first-generation iPad Air at 2048x1536:
+Measured at 2048x1536 on an i9-14900HX with Intel UHD Graphics:
 
-| | Still picture | Constant 60 fps motion |
-|---|---|---|
-| CPU, whole system | about 0% | about 1% |
-| GPU video encoder | 2% | 49%, at power-saving clocks |
-| Memory | 95 MB | 99 MB |
+| Stage | Time |
+|---|---|
+| A tap arriving at the PC until the changed picture leaves it, including the app's own redraw | about 34 ms |
+| Encoding, part of the above | 8 to 11 ms |
+| Sending over USB and decoding on a first-generation iPad Air | about 20 ms |
 
-Capturing a frame to having it decoded on the iPad takes roughly 25 to 32 ms, of which the iPad's
-decoder accounts for about 16. Waiting for each screen to refresh comes on top.
+Constant 60 fps motion uses about 1% of the CPU and a quarter of the Intel GPU's video engine. A still
+picture uses next to nothing.
 
 ## Requirements
 
@@ -77,7 +77,8 @@ network is enough.
 ## Settings
 
 The tray menu has resolution, graphics chip, Wi-Fi and start with Windows. **Automatic** uses the
-NVIDIA GPU on mains power and the Intel one on battery, and falls back to Intel if NVIDIA's encoder will not start.
+Intel GPU, which reacts faster to single changes such as taps and typing, and falls back to NVIDIA if
+Intel's encoder is not available.
 
 `%APPDATA%\iPadDisplay\settings.json` also holds the bit rates, `UsbMbps` and `WifiMbps`. Restart the
 app after editing it.
@@ -115,6 +116,7 @@ What keeps the delay low:
 - Frames stay on the GPU from capture to encoder, and go straight from the iPad's decoder to a system video layer.
 - The mouse pointer is sent separately, so moving it does not re-encode the screen.
 - At most two frames are in flight, so a slow moment skips frames and never builds up lag.
+- A new touch is confirmed to Windows after 8 ms; left alone, Windows sits on it for about 40.
 - Frame size is limited, and a still picture is sharpened only until it stops improving.
 
 The wire format is described in [PROTOCOL.md](PROTOCOL.md).
@@ -130,7 +132,8 @@ bash tests/loopback.sh <scratch folder> usb 10
 bash tests/loopback.sh <scratch folder> wifi 10    # after one usb run, which pairs
 ```
 
-`tests/ipad-tune.sh` compares decoder modes on a real iPad.
+`tests/edge.sh` breaks things on purpose: frozen or misbehaving iPads, damaged settings, and a display
+that is moved, resized, rotated or switched off. `tests/ipad-tune.sh` compares decoder modes on a real iPad.
 
 ## Credits
 

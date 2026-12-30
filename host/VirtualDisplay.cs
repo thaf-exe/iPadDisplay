@@ -25,36 +25,44 @@ sealed class VirtualDisplay : IDisposable
     public int Width { get; }
     public int Height { get; }
 
-    public VirtualDisplay(int width, int height, string gpu, bool avoidNvidia)
+    public VirtualDisplay(int width, int height, int hz, bool nvidia)
     {
         (Width, Height) = (width, height);
+        LetLeftoversGo();
         _device = OpenDevice();
-        ChooseGpu(gpu, avoidNvidia);
-        var before = Monitors().ToHashSet();
-        _index = Io(IoAdd);
-        Io(IoUpdate);
+        HashSet<string> before;
+        try
+        {
+            ChooseGpu(nvidia);
+            before = Monitors().ToHashSet();
+            _index = Io(IoAdd);
+            if (_index is < 0 or > 15) throw new IOException("The virtual display driver has no free display.");
+            Io(IoUpdate);
+            Mark(true);
+        }
+        catch { _device.Dispose(); throw; }
         _ping = new Thread(() => { while (!_stop.WaitOne(100)) { try { Io(IoUpdate); } catch (IOException) { } } })
         { IsBackground = true, Name = "vdd-ping", Priority = ThreadPriority.AboveNormal };
         _ping.Start();
         try
         {
             Name = WaitForMonitor(before);
-            SetMode(width, height);
+            SetMode(width, height, hz);
         }
         catch { Dispose(); throw; }
     }
 
-    /// The GPU that draws the display also captures and encodes it. A discrete NVIDIA GPU is
-    /// markedly faster at that; on battery the integrated one is worth the extra milliseconds.
-    void ChooseGpu(string gpu, bool avoidNvidia)
+    /// The GPU that draws the display also captures and encodes it. Both keep up at 60 frames a
+    /// second, but NVIDIA's encoder falls asleep between frames and adds about 10 ms to the first one
+    /// after a pause, which is what a tap or a keystroke produces. So Intel is the default.
+    void ChooseGpu(bool nvidia)
     {
-        bool discrete = !avoidNvidia && (gpu == "NVIDIA" || gpu == "Auto" && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline);
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         for (uint i = 0; factory.EnumAdapters1(i, out var adapter).Success; i++)
             using (adapter)
             {
                 var d = adapter.Description1;
-                if (!d.Description.Contains(discrete ? "NVIDIA" : "Intel")) continue;
+                if (!d.Description.Contains(nvidia ? "NVIDIA" : "Intel")) continue;
                 // Driver 0.45+ takes the adapter id at bytes 1 to 8. Older ones refuse; Windows then picks.
                 Span<byte> arg = stackalloc byte[9];
                 var luid = d.Luid;
@@ -62,6 +70,23 @@ sealed class VirtualDisplay : IDisposable
                 try { Io(IoRenderAdapter, arg); } catch (IOException e) { Log.Info($"Could not choose the GPU: {e.Message}"); }
                 return;
             }
+    }
+
+    static string MarkPath => Path.Combine(Settings.Dir, "display-in-use");
+
+    static void Mark(bool inUse)
+    {
+        try { if (inUse) File.WriteAllText(MarkPath, ""); else File.Delete(MarkPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// After a crash the driver drops our monitor once the pings stop. Starting again at once would
+    /// resume the pings and keep that dead monitor on the desktop, so give it the time to go.
+    static void LetLeftoversGo()
+    {
+        if (!File.Exists(MarkPath)) return;
+        for (int i = 0; i < 30 && Monitors().Count > 0; i++) Thread.Sleep(100);
+        Mark(false);
     }
 
     /// False once the driver has unplugged the monitor, which it does if the PC sleeps and the pings stop.
@@ -86,13 +111,13 @@ sealed class VirtualDisplay : IDisposable
         throw new IOException("Windows did not attach the virtual display.");
     }
 
-    void SetMode(int width, int height)
+    void SetMode(int width, int height, int hz)
     {
         var modes = Modes(Name);
-        var pick = modes.Where(m => m.w == width && m.h == height).OrderBy(m => Math.Abs(m.hz - 60)).FirstOrDefault();
+        var pick = modes.Where(m => m.w == width && m.h == height).OrderBy(m => Math.Abs(m.hz - hz)).FirstOrDefault();
         if (pick.w == 0)
         {
-            pick = modes.Where(m => m.w == 1920 && m.h == 1080).OrderBy(m => Math.Abs(m.hz - 60)).FirstOrDefault();
+            pick = modes.Where(m => m.w == 1920 && m.h == 1080).OrderBy(m => Math.Abs(m.hz - hz)).FirstOrDefault();
             Log.Info($"{width}x{height} is not available yet (run setup once); using 1920x1080.");
         }
         if (pick.w == 0) throw new IOException("The virtual display offers no usable mode.");
@@ -108,6 +133,14 @@ sealed class VirtualDisplay : IDisposable
         }
         if (r != 0) throw new IOException($"Could not set {pick.w}x{pick.h} on the virtual display ({r}).");
         Log.Info($"Virtual display {Name} at {pick.w}x{pick.h} {pick.hz} Hz");
+    }
+
+    /// Where the display currently sits on the desktop, in physical pixels.
+    public static Vortice.RawRect? Bounds(string name)
+    {
+        var dm = NewDevMode();
+        return EnumDisplaySettingsExW(name, -1, ref dm, 0) && dm.dmPelsWidth > 0
+            ? new(dm.dmPositionX, dm.dmPositionY, dm.dmPositionX + dm.dmPelsWidth, dm.dmPositionY + dm.dmPelsHeight) : null;
     }
 
     static List<(int w, int h, int hz)> Modes(string name)
@@ -212,6 +245,7 @@ sealed class VirtualDisplay : IDisposable
         try { Io(IoRemove, [(byte)(_index >> 8), (byte)_index]); Io(IoUpdate); }
         catch (IOException e) { Log.Info(e.Message); }
         _device.Dispose();
+        Mark(false);
     }
 
     static DEVMODE NewDevMode() => new() { dmSize = (short)Marshal.SizeOf<DEVMODE>() };

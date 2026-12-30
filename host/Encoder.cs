@@ -7,7 +7,7 @@ using Vortice.MediaFoundation;
 
 namespace IPadDisplay;
 
-sealed class EncoderUnavailableException() : IOException("The hardware video encoder on this graphics chip would not start.");
+sealed class EncoderUnavailableException() : IOException("The hardware video encoder on this graphics chip does not respond.");
 
 /// Hardware H.264 through Media Foundation, on the same GPU that holds the captured desktop,
 /// so pixels never touch system memory. One frame in, one frame out.
@@ -55,10 +55,12 @@ sealed unsafe class Encoder : IDisposable
         var iid = CodecApiId;
         Marshal.ThrowExceptionForHR(Marshal.QueryInterface(_mft.NativePointer, in iid, out _codecApi));
         uint bps = (uint)mbps * 1_000_000;
+        // Intel spends whatever it is allowed; at half the rate text looks the same and the iPad works less.
+        uint mean = Name.Contains("NVIDIA") ? bps : bps / 2;
         // Constant bit rate bounds how long any one frame takes to send. Intel's version also pads quiet
         // frames up to that rate, so there use a variable rate with the same ceiling.
         Set(RateControl, Name.Contains("NVIDIA") ? 0u : 1u);
-        Set(MeanBitRate, bps);
+        Set(MeanBitRate, mean);
         Set(MaxBitRate, bps);
         Set(BufferSize, bps / 30);           // about two frames of slack; larger frames are felt as a hitch
         Set(LowLatency, true);
@@ -72,7 +74,7 @@ sealed unsafe class Encoder : IDisposable
         {
             o.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video);
             o.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.H264);
-            o.Set(MediaTypeAttributeKeys.AvgBitrate, bps);
+            o.Set(MediaTypeAttributeKeys.AvgBitrate, mean);
             Common(o, width, height);
             o.Set(MediaTypeAttributeKeys.Mpeg2Profile, 100u); // High
             o.Set(new Guid("c16eb52b-73a1-476f-8d62-839d6a020652"), 1u << 24); // MF_MT_MAX_KEYFRAME_SPACING
@@ -115,18 +117,23 @@ sealed unsafe class Encoder : IDisposable
         filter.SetBlob(new Guid("1d39518c-e220-4da8-a07f-ba172552d6b1"), BitConverter.GetBytes(luid)); // MFT_ENUM_ADAPTER_LUID
         var output = new RegisterTypeInfo { GuidMajorType = MediaTypeGuids.Video, GuidSubtype = VideoFormatGuids.H264 };
         MediaFactory.MFTEnum2(TransformCategoryGuids.VideoEncoder, 0x4 | 0x40 /* hardware, sorted */, null, output, filter, out nint list, out uint count);
+        int i = 0;
         try
         {
-            for (int i = 0; i < count; i++)
+            while (i < count)
             {
-                using var activate = new IMFActivate(((nint*)list)[i]);
+                using var activate = new IMFActivate(((nint*)list)[i++]);
                 string name = "H.264 encoder";
                 try { name = activate.GetString(TransformAttributeKeys.MftFriendlyNameAttribute); } catch (SharpGenException) { }
                 try { return (activate.ActivateObject<IMFTransform>(), name); }
                 catch (SharpGenException e) { Log.Info($"{name} did not start: {e.Message}"); }
             }
         }
-        finally { Marshal.FreeCoTaskMem(list); }
+        finally
+        {
+            for (; i < count; i++) Marshal.Release(((nint*)list)[i]); // the ones not needed
+            Marshal.FreeCoTaskMem(list);
+        }
         throw new EncoderUnavailableException();
     }
 
@@ -151,7 +158,7 @@ sealed unsafe class Encoder : IDisposable
     /// Hands one NV12 texture to the encoder without waiting for the result.
     public void Submit(ID3D11Texture2D nv12, bool key)
     {
-        if (!_needInput.Wait(1000)) throw new IOException("Encoder stopped accepting frames.");
+        if (!_needInput.Wait(1000)) throw new EncoderUnavailableException();
         if (key) Set(ForceKeyFrame, 1);
         using (var buffer = MediaFactory.MFCreateDXGISurfaceBuffer(typeof(ID3D11Texture2D).GUID, nv12, 0, false))
         using (var sample = MediaFactory.MFCreateSample())
@@ -178,7 +185,7 @@ sealed unsafe class Encoder : IDisposable
     {
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (!_haveOutput.Wait(1000)) throw new IOException("Encoder produced no output.");
+            if (!_haveOutput.Wait(1000)) throw new EncoderUnavailableException();
             IMFSample? own = null;
             if (!_providesSamples)
             {
@@ -197,7 +204,7 @@ sealed unsafe class Encoder : IDisposable
             using var type = _mft.GetOutputAvailableType(0, 0);
             _mft.SetOutputType(0, type, 0);
         }
-        throw new IOException("Encoder kept changing its output format.");
+        throw new EncoderUnavailableException();
     }
 
     /// Start codes -> 4-byte lengths, the form iOS wants, so the iPad does no parsing.
@@ -266,5 +273,7 @@ sealed unsafe class Encoder : IDisposable
         _events.Dispose();
         _mft.Dispose();
         _manager.Dispose();
+        _needInput.Dispose();
+        _haveOutput.Dispose();
     }
 }

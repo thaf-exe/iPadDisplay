@@ -16,7 +16,13 @@ static class Program
         if (args.Contains("--console")) { AttachConsole(-1); Log.Console = true; }
 
         using var single = new Mutex(true, "iPadDisplay.single" + Environment.GetEnvironmentVariable("IPADDISPLAY_HOME")?.GetHashCode(StringComparison.Ordinal), out bool first);
-        if (!first) return 1;
+        if (!first && args.Contains("--restarted"))
+            try { first = single.WaitOne(15_000); } catch (AbandonedMutexException) { first = true; }
+        if (!first)
+        {
+            if (args.Length == 0) MessageBox.Show("iPad Display is already running. Look for it in the system tray.", "iPad Display");
+            return 1;
+        }
         var settings = Settings.Load();
         PreferGpu(settings.Gpu);
         MediaFactory.MFStartup().CheckError();
@@ -49,8 +55,13 @@ static class Program
     /// Settings > Display > Graphics. Windows reads it once, at the first use of graphics.
     static void PreferGpu(string gpu)
     {
-        using var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
-        k.SetValue(Environment.ProcessPath!, gpu == "Intel" ? "GpuPreference=1;" : "GpuPreference=2;");
+        try
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+            var want = gpu == "NVIDIA" ? "GpuPreference=2;" : "GpuPreference=1;";
+            if (k.GetValue(Environment.ProcessPath!) as string != want) k.SetValue(Environment.ProcessPath!, want);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Log.Info($"Could not set the graphics preference: {e.Message}"); }
     }
 
     static NotifyIcon Tray(Settings settings, Service service)
@@ -74,8 +85,16 @@ static class Program
         menu.Items.Add(res);
 
         var gpu = new ToolStripMenuItem("Graphics chip");
-        foreach (var (id, label) in new[] { ("Auto", "Automatic (NVIDIA when plugged in)"), ("NVIDIA", "NVIDIA (fastest)"), ("Intel", "Intel (saves battery)") })
-            gpu.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => { settings.Gpu = id; settings.Save(); service.Restart(); }) { Tag = id });
+        foreach (var (id, label) in new[] { ("Auto", "Automatic (Intel)"), ("NVIDIA", "NVIDIA") })
+            gpu.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => 
+            {
+                if (settings.Gpu == id) return;
+                settings.Gpu = id;
+                settings.Save();
+                // Windows fixes a program's graphics chip when it starts.
+                Process.Start(Environment.ProcessPath!, "--restarted");
+                Application.Exit();
+            }) { Tag = id });
         menu.Items.Add(gpu);
 
         var wifi = new ToolStripMenuItem("Allow Wi-Fi") { CheckOnClick = true, Checked = settings.Wifi };
@@ -99,7 +118,7 @@ static class Program
         menu.Opening += (_, _) =>
         {
             setup.Visible = !VirtualDisplay.CustomModesInstalled();
-            foreach (ToolStripMenuItem m in gpu.DropDownItems) m.Checked = (string?)m.Tag == settings.Gpu;
+            foreach (ToolStripMenuItem m in gpu.DropDownItems) m.Checked = (string?)m.Tag == (settings.Gpu == "NVIDIA" ? "NVIDIA" : "Auto");
             foreach (ToolStripMenuItem m in res.DropDownItems) m.Checked = m.Tag is (int w, int h) && w == settings.Width && h == settings.Height;
         };
 

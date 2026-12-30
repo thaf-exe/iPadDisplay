@@ -10,7 +10,9 @@ sealed class Settings
     public Dictionary<string, byte[]> Devices { get; set; } = [];
     public int Width { get; set; } = 2048;
     public int Height { get; set; } = 1536;
-    /// Auto, NVIDIA or Intel
+    /// Refresh rate of the virtual display. The iPad still gets at most 60 frames a second.
+    public int Hz { get; set; } = 60;
+    /// Auto (Intel first), NVIDIA or Intel
     public string Gpu { get; set; } = "Auto";
     /// How the iPad drives its decoder; see PROTOCOL.md.
     public byte IpadDecoder { get; set; }
@@ -19,7 +21,7 @@ sealed class Settings
     public bool Wifi { get; set; } = true;
     public string? LastIp { get; set; }
 
-    static string Dir => Environment.GetEnvironmentVariable("IPADDISPLAY_HOME")
+    public static string Dir => Environment.GetEnvironmentVariable("IPADDISPLAY_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "iPadDisplay");
     static string FilePath => Path.Combine(Dir, "settings.json");
     public static string LogPath => Path.Combine(Dir, "log.txt");
@@ -30,12 +32,26 @@ sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
+                return (JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new()).Repair();
         }
         catch (JsonException) { File.Copy(FilePath, FilePath + ".bad", true); }
         var s = new Settings();
         s.Save();
         return s;
+    }
+
+    /// The file is meant to be edited by hand, so nothing in it may stop the program.
+    Settings Repair()
+    {
+        if (HostId is not { Length: 16 }) HostId = RandomNumberGenerator.GetBytes(16);
+        Devices ??= [];
+        if (Width is < 640 or > 3840 || Height is < 480 or > 2400) (Width, Height) = (2048, 1536);
+        if (Hz is < 24 or > 240) Hz = 60;
+        if (Gpu is not ("Auto" or "NVIDIA" or "Intel")) Gpu = "Auto";
+        if (IpadDecoder > 4) IpadDecoder = 0;
+        UsbMbps = Math.Clamp(UsbMbps, 2, 150);
+        WifiMbps = Math.Clamp(WifiMbps, 2, 150);
+        return this;
     }
 
     public void Save()
@@ -74,8 +90,14 @@ static class Log
         var line = $"{DateTime.Now:HH:mm:ss.fff} {text}";
         lock (Gate)
         {
+            try
+            {
             _file ??= new StreamWriter(new FileStream(Settings.LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+            if (_file.BaseStream.Length > 4 << 20) _file.BaseStream.SetLength(0); // days of statistics; keep the recent ones
             _file.WriteLine(line);
+            }
+            catch (IOException) { } // a full disk or a second copy must not stop the display
+            catch (UnauthorizedAccessException) { }
             if (Console) System.Console.WriteLine(line);
         }
     }

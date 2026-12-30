@@ -6,6 +6,9 @@ using Vortice.DXGI;
 
 namespace IPadDisplay;
 
+/// The display is gone, perhaps only for the moment Windows takes to move it between graphics chips.
+sealed class DisplayMissingException() : IOException("Windows removed the virtual display.");
+
 /// Desktop Duplication of one output plus GPU colour conversion. Blocks in the kernel while
 /// nothing on the display changes, so an idle desktop costs nothing.
 sealed class Capture : IDisposable
@@ -27,12 +30,16 @@ sealed class Capture : IDisposable
     public string AdapterName { get; }
     public int Width { get; }
     public int Height { get; }
+    /// Size of the encoded picture: the desktop, scaled down if the iPad could not show it all anyway.
+    public int EncodedWidth { get; }
+    public int EncodedHeight { get; }
     public Vortice.RawRect Bounds { get; }
 
     public CursorState Cursor { get; } = new();
 
-    public Capture(string display)
+    public Capture(string display, int panelWidth, int panelHeight)
     {
+        var rotation = ModeRotation.Identity;
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         for (uint a = 0; factory.EnumAdapters1(a, out var adapter).Success; a++)
             using (adapter)
@@ -44,6 +51,7 @@ sealed class Capture : IDisposable
                         AdapterName = adapter.Description1.Description;
                         AdapterLuid = Unsafe(adapter.Description1.Luid);
                         Bounds = d.DesktopCoordinates;
+                        rotation = d.Rotation;
                         Width = Bounds.Right - Bounds.Left;
                         Height = Bounds.Bottom - Bounds.Top;
                         D3D11.D3D11CreateDevice(adapter, DriverType.Unknown,
@@ -55,17 +63,22 @@ sealed class Capture : IDisposable
                         using (var output1 = output.QueryInterface<IDXGIOutput1>()) _dup = output1.DuplicateOutput(Device);
                         goto found;
                     }
-        throw new IOException($"{display} is not attached to a GPU.");
+        throw new DisplayMissingException();
     found:
-        _desktop = Device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, (uint)Width, (uint)Height, 1, 1,
+        double scale = Math.Min(1, Math.Min((double)panelWidth / Width, (double)panelHeight / Height));
+        (EncodedWidth, EncodedHeight) = ((int)(Width * scale) & ~1, (int)(Height * scale) & ~1);
+        // Windows hands over a turned display in its unturned layout.
+        bool sideways = rotation is ModeRotation.Rotate90 or ModeRotation.Rotate270;
+        var (surfaceWidth, surfaceHeight) = sideways ? (Height, Width) : (Width, Height);
+        _desktop = Device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, (uint)surfaceWidth, (uint)surfaceHeight, 1, 1,
             BindFlags.RenderTarget | BindFlags.ShaderResource));
         _videoDevice = Device.QueryInterface<ID3D11VideoDevice>();
         _video = _context.QueryInterface<ID3D11VideoContext1>();
         var content = new VideoProcessorContentDescription
         {
             InputFrameFormat = VideoFrameFormat.Progressive,
-            InputWidth = (uint)Width, InputHeight = (uint)Height,
-            OutputWidth = (uint)Width, OutputHeight = (uint)Height,
+            InputWidth = (uint)surfaceWidth, InputHeight = (uint)surfaceHeight,
+            OutputWidth = (uint)EncodedWidth, OutputHeight = (uint)EncodedHeight,
             InputFrameRate = new Rational(60, 1), OutputFrameRate = new Rational(60, 1),
             Usage = VideoUsage.OptimalSpeed,
         };
@@ -74,11 +87,18 @@ sealed class Capture : IDisposable
         _video.VideoProcessorSetStreamColorSpace1(_processor, 0, ColorSpaceType.RgbFullG22NoneP709);
         _video.VideoProcessorSetOutputColorSpace1(_processor, ColorSpaceType.YcbcrStudioG22LeftP709);
         _video.VideoProcessorSetStreamAutoProcessingMode(_processor, 0, false); // no vendor "enhancement" of text
+        if (rotation is ModeRotation.Rotate90 or ModeRotation.Rotate180 or ModeRotation.Rotate270)
+            _video.VideoProcessorSetStreamRotation(_processor, 0, true, rotation switch
+            {
+                ModeRotation.Rotate90 => VideoProcessorRotation.Rotation90,
+                ModeRotation.Rotate180 => VideoProcessorRotation.Rotation180,
+                _ => VideoProcessorRotation.Rotation270,
+            });
         _input = _videoDevice.CreateVideoProcessorInputView(_desktop, _enum,
             new VideoProcessorInputViewDescription { ViewDimension = VideoProcessorInputViewDimension.Texture2D });
         for (int i = 0; i < _nv12.Length; i++)
         {
-            _nv12[i] = Device.CreateTexture2D(new Texture2DDescription(Format.NV12, (uint)Width, (uint)Height, 1, 1,
+            _nv12[i] = Device.CreateTexture2D(new Texture2DDescription(Format.NV12, (uint)EncodedWidth, (uint)EncodedHeight, 1, 1,
                 BindFlags.RenderTarget | BindFlags.VideoEncoder));
             _output[i] = _videoDevice.CreateVideoProcessorOutputView(_nv12[i], _enum,
                 new VideoProcessorOutputViewDescription { ViewDimension = VideoProcessorOutputViewDimension.Texture2D });

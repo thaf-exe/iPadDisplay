@@ -31,18 +31,34 @@ sealed unsafe class TouchInjector : IDisposable
     static readonly bool Trace = Environment.GetEnvironmentVariable("IPADDISPLAY_TRACE") != null;
 
     readonly nint _device;
-    readonly Vortice.RawRect _bounds;
+    readonly string _display;
+    Vortice.RawRect _bounds;
+    int _repeats;
     readonly Dictionary<byte, (int x, int y)> _down = [];
     readonly System.Threading.Timer _hold;
     bool _warned;
 
-    public TouchInjector(Vortice.RawRect bounds)
+    public TouchInjector(string display, Vortice.RawRect bounds)
     {
-        _bounds = bounds;
-        _device = CreateSyntheticPointerDevice(2, Max, 1);
+        (_display, _bounds) = (display, bounds);
+        _device = CreateSyntheticPointerDevice(2, Max, 3);
         if (_device == 0) Log.Info($"Touch is unavailable ({Marshal.GetLastWin32Error()}).");
-        // Windows drops a contact that is silent for ~100 ms, but a still finger sends nothing.
-        _hold = new(_ => { lock (_down) if (_down.Count > 0) Inject([]); }, null, Timeout.Infinite, Timeout.Infinite);
+        _hold = new(_ => Repeat(), null, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    /// A still finger sends nothing, yet Windows needs to hear about it twice over:
+    /// - it delivers a new touch only when a second report follows, at least about 7 ms later.
+    ///   Waiting for the finger to move would add 30 to 40 ms to every tap;
+    /// - it drops a contact that stays silent for about 100 ms.
+    void Repeat()
+    {
+        lock (_down)
+        {
+            if (_down.Count == 0) return;
+            Inject([]);
+            int next = ++_repeats < 3 ? 8 : 40;
+            _hold.Change(next, Timeout.Infinite);
+        }
     }
 
     /// Payload: count, then per finger {id, phase (0 down, 1 move, 2 up), x, y as 0..65535 of the display}.
@@ -53,6 +69,8 @@ sealed unsafe class TouchInjector : IDisposable
         {
             int n = Math.Min(msg[0], (msg.Length - 1) / 6);
             var flags = new Dictionary<byte, uint>();
+            // The user may have moved the monitor in Windows settings since the last touch.
+            if (_down.Count == 0) _bounds = VirtualDisplay.Bounds(_display) ?? _bounds;
             for (int i = 0; i < n; i++)
             {
                 var m = msg.Slice(1 + i * 6, 6);
@@ -73,8 +91,9 @@ sealed unsafe class TouchInjector : IDisposable
             }
             if (flags.Count > 0) Inject(flags);
             foreach (var (id, f) in flags) if (f == Up) _down.Remove(id);
-            int period = _down.Count > 0 ? 40 : Timeout.Infinite;
-            _hold.Change(period, period);
+            bool landed = flags.Values.Any(f => (f & Down) != 0);
+            if (landed) _repeats = 0;
+            _hold.Change(_down.Count == 0 ? Timeout.Infinite : _repeats < 3 ? 8 : 40, Timeout.Infinite);
         }
     }
 
@@ -124,4 +143,26 @@ sealed unsafe class TouchInjector : IDisposable
     [DllImport("user32", SetLastError = true)] static extern nint CreateSyntheticPointerDevice(int type, uint max, int feedback);
     [DllImport("user32", SetLastError = true)] static extern bool InjectSyntheticPointerInput(nint dev, POINTER_TYPE_INFO* info, uint count);
     [DllImport("user32")] static extern void DestroySyntheticPointerDevice(nint dev);
+}
+
+/// Windows draws a shrinking dot under every touch. On the iPad that costs a dozen extra frames per
+/// tap just when the app's own reaction should get through, so it is off while connected.
+/// Nothing is saved to the user's profile; the saved preference is put back afterwards.
+sealed class TouchDots : IDisposable
+{
+    public TouchDots() => Set(0, 0);
+
+    public void Dispose()
+    {
+        using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors");
+        Set(k?.GetValue("ContactVisualization") as int? ?? 1, k?.GetValue("GestureVisualization") as int? ?? 31);
+    }
+
+    static void Set(int contact, int gesture)
+    {
+        SystemParametersInfoW(0x2019, 0, contact, 0);
+        SystemParametersInfoW(0x201B, 0, gesture, 0);
+    }
+
+    [DllImport("user32")] static extern bool SystemParametersInfoW(int action, int a, nint value, int flags);
 }

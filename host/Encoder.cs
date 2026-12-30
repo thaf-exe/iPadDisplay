@@ -7,6 +7,8 @@ using Vortice.MediaFoundation;
 
 namespace IPadDisplay;
 
+sealed class EncoderUnavailableException() : IOException("The hardware video encoder on this graphics chip would not start.");
+
 /// Hardware H.264 through Media Foundation, on the same GPU that holds the captured desktop,
 /// so pixels never touch system memory. One frame in, one frame out.
 sealed unsafe class Encoder : IDisposable
@@ -53,7 +55,9 @@ sealed unsafe class Encoder : IDisposable
         var iid = CodecApiId;
         Marshal.ThrowExceptionForHR(Marshal.QueryInterface(_mft.NativePointer, in iid, out _codecApi));
         uint bps = (uint)mbps * 1_000_000;
-        Set(RateControl, 0);                 // constant bit rate: bounds how long any one frame takes to send
+        // Constant bit rate bounds how long any one frame takes to send. Intel's version also pads quiet
+        // frames up to that rate, so there use a variable rate with the same ceiling.
+        Set(RateControl, Name.Contains("NVIDIA") ? 0u : 1u);
         Set(MeanBitRate, bps);
         Set(MaxBitRate, bps);
         Set(BufferSize, bps / 30);           // about two frames of slack; larger frames are felt as a hitch
@@ -123,7 +127,7 @@ sealed unsafe class Encoder : IDisposable
             }
         }
         finally { Marshal.FreeCoTaskMem(list); }
-        throw new IOException("This GPU has no hardware H.264 encoder.");
+        throw new EncoderUnavailableException();
     }
 
     void Pump()
@@ -207,13 +211,13 @@ sealed unsafe class Encoder : IDisposable
         {
             int next = NextStart(src, nal, out int nextNal);
             var unit = src[nal..(next < 0 ? src.Length : next)];
-            if (next >= 0) while (unit.Length > 0 && unit[^1] == 0) unit = unit[..^1];
+            unit = unit.TrimEnd((byte)0); // zeros after a unit are padding, never picture data
             if (unit.Length > 0)
                 switch (unit[0] & 0x1f)
                 {
                     case 7: if (!unit.SequenceEqual(Sps)) Sps = unit.ToArray(); break;
                     case 8: if (!unit.SequenceEqual(Pps)) Pps = unit.ToArray(); break;
-                    case 6 or 9: break; // SEI and delimiters are only weight
+                    case 6 or 9 or 12: break; // SEI, delimiters and filler are only weight
                     default:
                         if ((unit[0] & 0x1f) == 5) isKey = true;
                         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(_avcc.AsSpan(at), unit.Length);

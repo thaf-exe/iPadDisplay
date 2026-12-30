@@ -18,6 +18,7 @@ static class Program
         using var single = new Mutex(true, "iPadDisplay.single" + Environment.GetEnvironmentVariable("IPADDISPLAY_HOME")?.GetHashCode(StringComparison.Ordinal), out bool first);
         if (!first) return 1;
         var settings = Settings.Load();
+        PreferGpu(settings.Gpu);
         MediaFactory.MFStartup().CheckError();
         // Windows 11 ignores timer precision and may slow the CPU for apps without a visible window.
         // Opt out of both, or short waits stretch from 2 ms to 15.
@@ -41,6 +42,15 @@ static class Program
         tray.Visible = false;
         service.Stop();
         return 0;
+    }
+
+    /// On laptops with two GPUs, NVIDIA's encoder refuses to start while no monitor is plugged into
+    /// the NVIDIA chip, unless Windows runs the program on that chip. This is the per-app choice from
+    /// Settings > Display > Graphics. Windows reads it once, at the first use of graphics.
+    static void PreferGpu(string gpu)
+    {
+        using var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+        k.SetValue(Environment.ProcessPath!, gpu == "Intel" ? "GpuPreference=1;" : "GpuPreference=2;");
     }
 
     static NotifyIcon Tray(Settings settings, Service service)
@@ -94,7 +104,7 @@ static class Program
         };
 
         var icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "iPad Display", ContextMenuStrip = menu, Visible = true };
-        service.Status += s => ui.BeginInvoke(() => { status.Text = s; icon.Text = "iPad Display: " + s; });
+        service.Status += s => ui.BeginInvoke(() => { status.Text = s; var tip = "iPad Display: " + s; icon.Text = tip.Length > 120 ? tip[..120] : tip; });
         return icon;
     }
 

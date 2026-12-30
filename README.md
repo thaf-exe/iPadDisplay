@@ -77,7 +77,7 @@ network is enough.
 ## Settings
 
 The tray menu has resolution, graphics chip, Wi-Fi and start with Windows. **Automatic** uses the
-NVIDIA GPU on mains power and the Intel one on battery.
+NVIDIA GPU on mains power and the Intel one on battery, and falls back to Intel if NVIDIA's encoder will not start.
 
 `%APPDATA%\iPadDisplay\settings.json` also holds the bit rates, `UsbMbps` and `WifiMbps`. Restart the
 app after editing it.

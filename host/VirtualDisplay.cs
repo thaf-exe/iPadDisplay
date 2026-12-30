@@ -25,11 +25,11 @@ sealed class VirtualDisplay : IDisposable
     public int Width { get; }
     public int Height { get; }
 
-    public VirtualDisplay(int width, int height, string gpu)
+    public VirtualDisplay(int width, int height, string gpu, bool avoidNvidia)
     {
         (Width, Height) = (width, height);
         _device = OpenDevice();
-        ChooseGpu(gpu);
+        ChooseGpu(gpu, avoidNvidia);
         var before = Monitors().ToHashSet();
         _index = Io(IoAdd);
         Io(IoUpdate);
@@ -46,9 +46,9 @@ sealed class VirtualDisplay : IDisposable
 
     /// The GPU that draws the display also captures and encodes it. A discrete NVIDIA GPU is
     /// markedly faster at that; on battery the integrated one is worth the extra milliseconds.
-    void ChooseGpu(string gpu)
+    void ChooseGpu(string gpu, bool avoidNvidia)
     {
-        bool discrete = gpu == "NVIDIA" || gpu == "Auto" && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline;
+        bool discrete = !avoidNvidia && (gpu == "NVIDIA" || gpu == "Auto" && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline);
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         for (uint i = 0; factory.EnumAdapters1(i, out var adapter).Success; i++)
             using (adapter)
@@ -99,7 +99,13 @@ sealed class VirtualDisplay : IDisposable
         var dm = NewDevMode();
         dm.dmFields = 0x80000 | 0x100000 | 0x400000; // width, height, frequency; leaves the user's arrangement alone
         dm.dmPelsWidth = pick.w; dm.dmPelsHeight = pick.h; dm.dmDisplayFrequency = pick.hz;
-        int r = ChangeDisplaySettingsExW(Name, ref dm, 0, 1 /* remember */, 0);
+        int r = -1;
+        // Windows refuses for a moment while it moves the display to another graphics chip.
+        for (int attempt = 0; attempt < 20 && r != 0; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(150);
+            r = ChangeDisplaySettingsExW(Name, ref dm, 0, 1 /* remember */, 0);
+        }
         if (r != 0) throw new IOException($"Could not set {pick.w}x{pick.h} on the virtual display ({r}).");
         Log.Info($"Virtual display {Name} at {pick.w}x{pick.h} {pick.hz} Hz");
     }

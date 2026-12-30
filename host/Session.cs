@@ -13,6 +13,7 @@ sealed class Service(Settings settings)
     Thread? _thread;
     VirtualDisplay? _display;
     string _gpu = "";
+    bool _nvidiaFailed;
     volatile Session? _session;
 
     public event Action<string>? Status;
@@ -28,10 +29,13 @@ sealed class Service(Settings settings)
     {
         long lostAt = 0;
         string? lastError = null;
+        int failures = 0;
         Status?.Invoke("Waiting for iPad");
         while (!_stop.WaitOne(0))
         {
             Link? link = null;
+            long began = Environment.TickCount64;
+            string? problem = null;
             try { link = Connect(settings.Wifi); }
             catch (Exception e) { Report(e.Message); }
 
@@ -40,22 +44,31 @@ sealed class Service(Settings settings)
                 try
                 {
                     if (_display != null && (!_display.Attached || _display.Width != settings.Width || _display.Height != settings.Height || _gpu != settings.Gpu)) DropDisplay();
-                    _display ??= new VirtualDisplay(settings.Width, settings.Height, _gpu = settings.Gpu);
+                    _display ??= new VirtualDisplay(settings.Width, settings.Height, _gpu = settings.Gpu, _nvidiaFailed);
                     using var s = _session = new Session(link, _display.Name, link.IsUsb ? settings.UsbMbps : settings.WifiMbps, settings.IpadDecoder);
                     lastError = null;
                     Status?.Invoke(link.IsUsb ? "Connected by USB" : "Connected by Wi-Fi");
                     s.Run(() => !link.IsUsb && UsbReady());
                 }
                 catch (ObjectDisposedException) { } // closed on purpose while a send was in progress
+                catch (EncoderUnavailableException e)
+                {
+                    Report(problem = e.Message);
+                    // Both chips can drive the display, so fall back rather than fail.
+                    if (!_nvidiaFailed) { _nvidiaFailed = true; Log.Info("Using the Intel graphics chip instead."); }
+                    DropDisplay();
+                }
                 // Nothing that goes wrong with one connection may end the program; the loop tries again.
-                catch (Exception e) { Report(e is IOException or SocketException or SharpGenException ? e.Message : e.ToString()); }
+                catch (Exception e) { Report(e is IOException or SocketException or SharpGenException ? e.Message : e.ToString()); problem = e.Message; }
                 finally { _session = null; link.Dispose(); }
                 lostAt = Environment.TickCount64;
-                Status?.Invoke("Waiting for iPad");
+                // Retry quickly after a drop, but slow down if every attempt fails at once.
+                failures = problem != null && lostAt - began < 5000 ? failures + 1 : 0;
+                Status?.Invoke(failures > 1 ? "Problem: " + problem : "Waiting for iPad");
             }
             // Keep the monitor briefly so switching cable to Wi-Fi does not shuffle the user's windows.
             if (_display != null && Environment.TickCount64 - lostAt > 10_000) DropDisplay();
-            _wake.WaitOne(link != null ? 300 : 1500);
+            _wake.WaitOne(link != null ? Math.Min(300 << Math.Min(failures, 5), 5000) : 1500);
         }
         DropDisplay();
 

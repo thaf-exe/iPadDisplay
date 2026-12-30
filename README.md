@@ -175,3 +175,7 @@ a stand-in iPad to a stand-in app. `tests/ipad-tune.sh` and `tests/ipad-camera.s
 - [VCamSample](https://github.com/smourier/VCamSample), which shows what Windows expects of a virtual camera
 
 This project is not affiliated with Apple or Parsec.
+
+## License
+
+[MIT](LICENSE)

@@ -13,6 +13,7 @@ static class Program
     static int Main(string[] args)
     {
         if (args.Contains("--setup")) return Setup();
+        if (args.Contains("--uninstall")) return Uninstall();
         if (args.Contains("--console")) { AttachConsole(-1); Log.Console = true; }
 
         using var single = new Mutex(true, "iPadDisplay.single" + Environment.GetEnvironmentVariable("IPADDISPLAY_HOME")?.GetHashCode(StringComparison.Ordinal), out bool first);
@@ -86,7 +87,7 @@ static class Program
 
         var gpu = new ToolStripMenuItem("Graphics chip");
         foreach (var (id, label) in new[] { ("Auto", "Automatic (Intel)"), ("NVIDIA", "NVIDIA") })
-            gpu.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => 
+            gpu.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) =>
             {
                 if (settings.Gpu == id) return;
                 settings.Gpu = id;
@@ -104,6 +105,10 @@ static class Program
         var cameras = new ToolStripMenuItem("iPad cameras") { CheckOnClick = true, Checked = settings.Cameras };
         cameras.CheckedChanged += (_, _) => { settings.Cameras = cameras.Checked; settings.Save(); service.Restart(); };
         menu.Items.Add(cameras);
+
+        var mirror = new ToolStripMenuItem("Mirror front camera") { CheckOnClick = true, Checked = settings.MirrorFront };
+        mirror.CheckedChanged += (_, _) => { settings.MirrorFront = mirror.Checked; settings.Save(); };
+        menu.Items.Add(mirror);
 
         var login = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true };
         using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) login.Checked = k?.GetValue("iPadDisplay") != null;
@@ -126,24 +131,45 @@ static class Program
             foreach (ToolStripMenuItem m in res.DropDownItems) m.Checked = m.Tag is (int w, int h) && w == settings.Width && h == settings.Height;
         };
 
-        var icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "iPad Display", ContextMenuStrip = menu, Visible = true };
+        var icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application, Text = "iPad Display", ContextMenuStrip = menu, Visible = true };
         service.Status += s => ui.BeginInvoke(() => { status.Text = s; var tip = "iPad Display: " + s; icon.Text = tip.Length > 120 ? tip[..120] : tip; });
         return icon;
     }
 
-    /// Adds the iPad's resolutions to the driver and restarts its device. Relaunches itself elevated.
-    static int Setup()
+    static int RunElevated(string argument)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, argument) { UseShellExecute = true, Verb = "runas" })!;
+            p.WaitForExit();
+            return p.ExitCode;
+        }
+        catch (Win32Exception) { return 1; } // the user declined
+    }
+
+    /// Undoes everything setup and the tray menu wrote to Windows. Settings and the program's folder stay.
+    static int Uninstall()
     {
         if (!Environment.IsPrivilegedProcess)
         {
-            try
-            {
-                using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--setup") { UseShellExecute = true, Verb = "runas" })!;
-                p.WaitForExit();
-                return p.ExitCode;
-            }
-            catch (Win32Exception) { return 1; } // UAC declined
+            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true)) run?.DeleteValue("iPadDisplay", false);
+            using (var gpu = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences", true)) gpu?.DeleteValue(Environment.ProcessPath!, false);
+            return RunElevated("--uninstall");
         }
+        try
+        {
+            CameraHub.Uninstall();
+            VirtualDisplay.RemoveCustomModes();
+            MessageBox.Show("iPad Display's cameras and resolutions were removed from Windows. You can now delete its folder.", "iPad Display");
+            return 0;
+        }
+        catch (Exception e) { MessageBox.Show(e.Message, "iPad Display"); return 1; }
+    }
+
+    /// Installs the cameras and adds the iPad's resolutions to the display driver.
+    static int Setup()
+    {
+        if (!Environment.IsPrivilegedProcess) return RunElevated("--setup");
         try
         {
             string done = CameraHub.Install() ? "The iPad cameras are installed." : "The camera component is not part of this build.";

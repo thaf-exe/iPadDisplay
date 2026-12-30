@@ -18,6 +18,11 @@ sealed class CameraHub : IDisposable
     static readonly string[] Names = ["iPad Front", "iPad Back"];
     static readonly string[] Ids = ["{A1E2D7B4-6C1F-4B52-9E0B-3D5A7C90F001}", "{A1E2D7B4-6C1F-4B52-9E0B-3D5A7C90F002}"];
 
+    // Tests use their own channel and stay out of Windows' camera list, so they can never reach the
+    // camera of a copy that is in real use.
+    static readonly bool Testing = Environment.GetEnvironmentVariable("IPADDISPLAY_HOME") != null;
+    static readonly string PipeName = Testing ? "iPadDisplay.tester" : "iPadDisplay.camera";
+
     readonly Settings _settings;
     readonly object _lock = new();
     readonly List<Client> _clients = [];
@@ -74,6 +79,7 @@ sealed class CameraHub : IDisposable
 
     // ---- apps ---------------------------------------------------------------------------------
 
+    /// One app's connection, which wants one camera at one size.
     sealed class Client(NamedPipeServerStream pipe, int camera, int w, int h)
     {
         public readonly NamedPipeServerStream Pipe = pipe;
@@ -99,7 +105,7 @@ sealed class CameraHub : IDisposable
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = NamedPipeServerStreamAcl.Create($"iPadDisplay.camera.{camera}", PipeDirection.InOut,
+                pipe = NamedPipeServerStreamAcl.Create($"{PipeName}.{camera}", PipeDirection.InOut,
                     NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 4 << 20, Access());
                 pipe.WaitForConnectionAsync(_stop.Token).GetAwaiter().GetResult();
                 var want = new byte[8];
@@ -124,7 +130,7 @@ sealed class CameraHub : IDisposable
     /// The component never sends anything more, so the read ends exactly when the app lets go.
     async Task Watch(Client c)
     {
-        try { await c.Pipe.ReadAsync(new byte[1], _stop.Token); } catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+        try { _ = await c.Pipe.ReadAsync(new byte[1], _stop.Token); } catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
         Remove(c);
     }
 
@@ -150,6 +156,7 @@ sealed class CameraHub : IDisposable
     {
         if (want == _asked || _link is not { } link) return;
         _asked = want;
+        if (want.camera == 0) _incoming.TryAdd((Msg.Camera, [])); // lets the decoder go
         var m = new byte[10];
         m[0] = (byte)want.camera;
         BinaryPrimitives.WriteUInt16LittleEndian(m.AsSpan(1), (ushort)want.w);
@@ -173,6 +180,7 @@ sealed class CameraHub : IDisposable
             foreach (var (type, body) in _incoming.GetConsumingEnumerable(_stop.Token))
                 try
                 {
+                    if (type == Msg.Camera) { decoder?.Dispose(); decoder = null; waitForKey = true; continue; }
                     if (type == Msg.CameraFormat && body.Length >= 9)
                     {
                         int w = BitConverter.ToUInt16(body, 1), h = BitConverter.ToUInt16(body, 3);
@@ -228,8 +236,15 @@ sealed class CameraHub : IDisposable
                 BinaryPrimitives.WriteInt32LittleEndian(b[4..], w);
                 BinaryPrimitives.WriteInt32LittleEndian(b[8..], h);
                 BinaryPrimitives.WriteInt32LittleEndian(b[12..], w * h * 3 / 2);
+                bool mirror = camera == 1 && _settings.MirrorFront;
                 for (int y = 0; y < h * 3 / 2; y++)
-                    new ReadOnlySpan<byte>((void*)(picture + (nint)stride * (y < h ? y : y - h + rows)), w).CopyTo(b[(16 + y * w)..]);
+                {
+                    var row = b.Slice(16 + y * w, w);
+                    new ReadOnlySpan<byte>((void*)(picture + (nint)stride * (y < h ? y : y - h + rows)), w).CopyTo(row);
+                    if (!mirror) continue;
+                    if (y < h) row.Reverse();
+                    else MemoryMarshal.Cast<byte, ushort>(row).Reverse(); // colour comes in pairs that stay together
+                }
                 c.Writing = Write(c);
             }
     }
@@ -243,6 +258,7 @@ sealed class CameraHub : IDisposable
     // ---- Windows' list of cameras ---------------------------------------------------------------
 
     static string InstallDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "iPad Display");
+    static string Bundled => Path.Combine(AppContext.BaseDirectory, "iPadCamera.dll");
     static string Key(int i) => $@"SOFTWARE\Classes\CLSID\{Ids[i]}";
 
     public static bool Installed()
@@ -251,6 +267,7 @@ sealed class CameraHub : IDisposable
         {
             using var k = Registry.LocalMachine.OpenSubKey(Key(i) + @"\InprocServer32");
             if (k?.GetValue(null) is not string path || !File.Exists(path)) return false;
+            if (File.Exists(Bundled) && !File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(Bundled))) return false; // outdated
         }
         return true;
     }
@@ -259,13 +276,12 @@ sealed class CameraHub : IDisposable
     /// ordinary programs cannot replace it.
     public static bool Install()
     {
-        var from = Path.Combine(AppContext.BaseDirectory, "iPadCamera.dll");
-        if (!File.Exists(from)) return false;
+        if (!File.Exists(Bundled)) return false;
         Directory.CreateDirectory(InstallDir);
         var to = Path.Combine(InstallDir, "iPadCamera.dll");
         foreach (var old in Directory.GetFiles(InstallDir, "*.old")) try { File.Delete(old); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         if (File.Exists(to)) File.Move(to, $"{to}.{DateTime.Now.Ticks}.old"); // works even while it is loaded
-        File.Copy(from, to);
+        File.Copy(Bundled, to);
         for (int i = 0; i < 2; i++)
         {
             using var c = Registry.LocalMachine.CreateSubKey(Key(i));
@@ -277,10 +293,25 @@ sealed class CameraHub : IDisposable
         return true;
     }
 
+    /// Needs administrator rights.
+    public static void Uninstall()
+    {
+        for (int i = 0; i < 2; i++) Registry.LocalMachine.DeleteSubKeyTree(Key(i), false);
+        if (!Directory.Exists(InstallDir)) return;
+        try { Directory.Delete(InstallDir, true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Windows' camera service may hold the file; it goes at the next restart.
+            foreach (var f in Directory.GetFiles(InstallDir)) MoveFileExW(f, null, 4);
+            MoveFileExW(InstallDir, null, 4);
+        }
+    }
+
     /// Lists the cameras while the iPad is connected.
     unsafe void Show()
     {
-        if (!Installed()) { Log.Info("The iPad cameras are not installed; choose \"Install resolution and cameras\" in the tray menu."); return; }
+        if (Testing) return;
+        if (!Installed()) { Log.Info("The iPad cameras are not installed or out of date; choose \"Install resolution and cameras\" in the tray menu."); return; }
         lock (_cameras)
         {
             if (_cameras.Count > 0 || _stop.IsCancellationRequested) return;
@@ -321,6 +352,7 @@ sealed class CameraHub : IDisposable
         _off.Dispose();
     }
 
+    [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string? to, int flags);
     [DllImport("mfsensorgroup", CharSet = CharSet.Unicode)]
     static extern int MFCreateVirtualCamera(int type, int lifetime, int access, string name, string sourceId, nint categories, uint count, out nint camera);
 }

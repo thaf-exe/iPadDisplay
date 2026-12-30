@@ -1,0 +1,28 @@
+# Push a tag such as v1.1.0 to build both apps and publish them for download.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  ipad:
+    uses: ./.github/workflows/ipad.yml
+  windows:
+    uses: ./.github/workflows/windows.yml
+  publish:
+    needs: [ipad, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files/iPadDisplay-windows && zip -qr ../../iPadDisplay-windows.zip .)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "iPad Display $GITHUB_REF_NAME" --generate-notes \
+            iPadDisplay-windows.zip files/iPadDisplay/iPadDisplay.ipa files/iPadDisplay/iPadDisplay.deb

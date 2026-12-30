@@ -1,18 +1,22 @@
-name: Windows camera component
+name: Windows app
 on:
   push:
     branches: [main]
-    paths: ["camera/**", "tests/camera-app.cpp", ".github/workflows/camera.yml"]
+    paths: ["host/**", "camera/**", "tests/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Build with Visual Studio
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Camera component
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
@@ -20,9 +24,10 @@ jobs:
           cd camera
           cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /LD camera.cpp /Fe:bin\iPadCamera.dll /link /DEF:camera.def mfplat.lib mf.lib mfuuid.lib ole32.lib propsys.lib user32.lib || exit /b 1
           cl /nologo /std:c++17 /O2 /MT /EHsc /DUNICODE ..\tests\camera-app.cpp /Fe:bin\camera-app.exe /link mfplat.lib mf.lib mfreadwrite.lib mfuuid.lib ole32.lib || exit /b 1
-      - uses: actions/upload-artifact@v4
+      - name: App, with everything it needs to run
+        run: dotnet publish host -c Release -r win-x64 --self-contained -p:PublishReadyToRun=true -p:DebugType=none -o "iPad Display"
+      - run: dotnet build tests/TestWindow -c Release
+      - uses: actions/upload-artifact@v7
         with:
-          name: iPadCamera
-          path: |
-            camera/bin/iPadCamera.dll
-            camera/bin/camera-app.exe
+          name: iPadDisplay-windows
+          path: iPad Display

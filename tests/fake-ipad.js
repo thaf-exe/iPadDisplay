@@ -20,13 +20,16 @@ function playCamera(s, send, which) {
   for (const u of units) { const t = u[0] & 31; if (t === 9) frames.push({ key: 0, nal: [] }); else if (t === 7) sps = u; else if (t === 8) pps = u; else if (t !== 6) { const q = frames[frames.length - 1]; q.nal.push(u); if (t === 5) q.key = 1; } }
   const w = +arg('camera-width', 1280), h = +arg('camera-height', 720);
   s.camAt = 0;
+  const from = process.hrtime.bigint(); let sent = 0;
   s.cam = setInterval(() => {
     if (s.destroyed) return clearInterval(s.cam);
+    if (Number(process.hrtime.bigint() - from) / 1e6 < sent * 1000 / 30) return;
+    sent++;
     const q = frames[s.camAt++ % frames.length];
     if (q.key) { const b = Buffer.alloc(9); b[0] = which; [w, h, sps.length, pps.length].forEach((v, i) => b.writeUInt16LE(v, 1 + i * 2)); send(0x84, Buffer.concat([b, sps, pps])); }
     const head = Buffer.alloc(5); head[0] = q.key; head.writeUInt32LE(40000, 1);
     send(0x85, Buffer.concat([head, ...q.nal.flatMap(u => { const l = Buffer.alloc(4); l.writeUInt32BE(u.length); return [l, u]; })]));
-  }, 1000 / 30);
+  }, 4);
 }
 
 net.createServer(s => {

@@ -203,6 +203,13 @@ sealed class VirtualDisplay : IDisposable
         }
     }
 
+    /// Needs administrator rights.
+    public static void RemoveCustomModes()
+    {
+        foreach (var (w, h) in CustomModes)
+            if (FindSlot(w, h) is >= 0 and var slot) Registry.LocalMachine.DeleteSubKeyTree($@"{RegistryPath}\{slot}", false);
+    }
+
     // ---- driver ---------------------------------------------------------------------------
 
     unsafe int Io(uint code, ReadOnlySpan<byte> arg = default)

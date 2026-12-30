@@ -20,6 +20,8 @@ sealed class Settings
     public int WifiMbps { get; set; } = 25;
     /// Offer the iPad's cameras to Windows apps, once installed.
     public bool Cameras { get; set; } = true;
+    /// Show the front camera like a mirror. Apps then see, and send, the flipped picture.
+    public bool MirrorFront { get; set; } = true;
     public int CameraMbps { get; set; } = 6;
     public bool Wifi { get; set; } = true;
     public string? LastIp { get; set; }
@@ -96,9 +98,9 @@ static class Log
         {
             try
             {
-            _file ??= new StreamWriter(new FileStream(Settings.LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
-            if (_file.BaseStream.Length > 4 << 20) _file.BaseStream.SetLength(0); // days of statistics; keep the recent ones
-            _file.WriteLine(line);
+                _file ??= new StreamWriter(new FileStream(Settings.LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+                if (_file.BaseStream.Length > 4 << 20) _file.BaseStream.SetLength(0); // days of statistics; keep the recent ones
+                _file.WriteLine(line);
             }
             catch (IOException) { } // a full disk or a second copy must not stop the display
             catch (UnauthorizedAccessException) { }
